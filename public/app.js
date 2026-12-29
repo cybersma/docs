@@ -1,4 +1,18 @@
-const state = { me: null, folders: [], pages: [], files: [], currentPage: null, editingId: null, editingFileId: null, activePanel: 'empty' };
+const state = {
+  me: null,
+  employee: null,
+  mailConfigured: true,
+  otpEmail: '',
+  otpCooldownTimer: null,
+  otpCooldownLeft: 0,
+  folders: [],
+  pages: [],
+  files: [],
+  currentPage: null,
+  editingId: null,
+  editingFileId: null,
+  activePanel: 'empty',
+};
 
 const CATEGORY_LABELS = {
   form: 'Biểu mẫu',
@@ -135,6 +149,8 @@ function renderMarkdown(container, markdown) {
 
 function showPanel(name) {
   state.activePanel = name;
+  const otpGate = document.getElementById('otp-gate');
+  if (otpGate) otpGate.hidden = name !== 'otp';
   document.getElementById('empty-state').hidden = name !== 'empty';
   document.getElementById('page-view').hidden = name !== 'page';
   document.getElementById('files-view').hidden = name !== 'files';
@@ -142,6 +158,56 @@ function showPanel(name) {
   document.getElementById('history-panel').hidden = name !== 'history';
   const filesBtn = document.getElementById('files-nav-btn');
   if (filesBtn) filesBtn.classList.toggle('is-active', name === 'files');
+}
+
+function startOtpCooldown(seconds = 60) {
+  clearInterval(state.otpCooldownTimer);
+  state.otpCooldownLeft = Math.max(0, Number(seconds || 0));
+  const btn = document.getElementById('otp-resend-btn');
+  const paint = () => {
+    if (!btn) return;
+    if (state.otpCooldownLeft > 0) {
+      btn.disabled = true;
+      btn.textContent = `Gửi lại (${state.otpCooldownLeft}s)`;
+    } else {
+      btn.disabled = false;
+      btn.textContent = 'Gửi lại mã';
+      clearInterval(state.otpCooldownTimer);
+    }
+  };
+  paint();
+  if (state.otpCooldownLeft > 0) {
+    state.otpCooldownTimer = setInterval(() => {
+      state.otpCooldownLeft -= 1;
+      paint();
+    }, 1000);
+  }
+}
+
+async function doRequestOtp(email) {
+  const btn = document.getElementById('otp-request-btn');
+  const resendBtn = document.getElementById('otp-resend-btn');
+  btn.disabled = true;
+  resendBtn.disabled = true;
+  try {
+    const res = await api('/api/public/auth/otp/request', {
+      method: 'POST',
+      body: JSON.stringify({ email }),
+    });
+    state.otpEmail = email;
+    document.getElementById('otp-request-form').hidden = true;
+    document.getElementById('otp-verify-form').hidden = false;
+    document.getElementById('otp-sent-info').textContent = `Đã gửi mã OTP 6 số tới ${res.email || email}. Hiệu lực ${Math.round((res.expiresInSeconds || 600) / 60)} phút.`;
+    document.getElementById('otp-code-input').value = '';
+    document.getElementById('otp-code-input').focus();
+    startOtpCooldown(res.cooldownSeconds || 60);
+    toast('Đã gửi mã OTP vào email công ty.');
+  } catch (err) {
+    toast(err.message);
+  } finally {
+    btn.disabled = false;
+    if (state.otpCooldownLeft <= 0) resendBtn.disabled = false;
+  }
 }
 
 function renderTree(filterPages = null) {
@@ -579,6 +645,45 @@ function bindEvents() {
       toast(err.message);
     }
   });
+  document.getElementById('otp-request-form')?.addEventListener('submit', event => {
+    event.preventDefault();
+    const email = document.getElementById('otp-email-input').value.trim().toLowerCase();
+    if (email) doRequestOtp(email);
+  });
+  document.getElementById('otp-resend-btn')?.addEventListener('click', () => {
+    if (state.otpEmail && state.otpCooldownLeft <= 0) doRequestOtp(state.otpEmail);
+  });
+  document.getElementById('otp-change-email-btn')?.addEventListener('click', () => {
+    clearInterval(state.otpCooldownTimer);
+    state.otpCooldownLeft = 0;
+    document.getElementById('otp-verify-form').hidden = true;
+    document.getElementById('otp-request-form').hidden = false;
+    document.getElementById('otp-email-input').focus();
+  });
+  document.getElementById('otp-verify-form')?.addEventListener('submit', async event => {
+    event.preventDefault();
+    const code = document.getElementById('otp-code-input').value.trim();
+    const btn = document.getElementById('otp-verify-btn');
+    btn.disabled = true;
+    try {
+      const res = await api('/api/public/auth/otp/verify', {
+        method: 'POST',
+        body: JSON.stringify({ email: state.otpEmail, code }),
+      });
+      state.employee = res.employee;
+      clearInterval(state.otpCooldownTimer);
+      toast(`Xin chào ${res.employee.fullName}!`);
+      window.location.reload();
+    } catch (err) {
+      toast(err.message);
+    } finally {
+      btn.disabled = false;
+    }
+  });
+  document.getElementById('emp-logout-btn')?.addEventListener('click', async () => {
+    await fetch('/api/public/auth/logout', { method: 'POST', credentials: 'same-origin' });
+    window.location.reload();
+  });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     window.location.reload();
@@ -588,26 +693,62 @@ function bindEvents() {
 (async function init() {
   bindEvents();
   try {
+    const info = await api('/api/public/info');
+    if (info.siteTitle) document.getElementById('site-title').textContent = info.siteTitle;
+    if (info.workspaceSlug) document.getElementById('workspace-badge').textContent = `docs-${info.workspaceSlug}.cybersma.org`;
+    state.mailConfigured = info.mailConfigured !== false;
+  } catch { /* ignore when not yet provisioned */ }
+
+  try {
     state.me = await api('/api/auth/me');
   } catch {
     state.me = { authenticated: false, canEdit: false };
   }
   if (state.me?.authenticated) {
     document.getElementById('auth-guest').hidden = true;
+    document.getElementById('auth-employee').hidden = true;
     document.getElementById('auth-user').hidden = false;
     document.getElementById('user-name').textContent = state.me.name || state.me.email;
     document.getElementById('user-role').textContent = state.me.role;
     document.getElementById('editor-actions').hidden = !state.me.canEdit;
     document.getElementById('files-nav-btn').hidden = false;
     document.getElementById('upload-file-btn').hidden = !state.me.canEdit;
+    showPanel('empty');
+    await loadTree();
+    await loadFiles();
+    const hash = window.location.hash || '';
+    if (hash === '#files') {
+      showPanel('files');
+    } else {
+      const hashMatch = /#page=([^&]+)/.exec(hash);
+      if (hashMatch) await openPage(decodeURIComponent(hashMatch[1]));
+    }
+    return;
   }
-  await loadTree();
-  if (state.me?.authenticated) await loadFiles();
-  const hash = window.location.hash || '';
-  if (hash === '#files' && state.me?.authenticated) {
-    showPanel('files');
-  } else {
-    const hashMatch = /#page=([^&]+)/.exec(hash);
+
+  try {
+    const empMe = await api('/api/public/auth/me');
+    state.employee = empMe?.authenticated ? empMe.employee : null;
+  } catch {
+    state.employee = null;
+  }
+
+  if (state.employee) {
+    document.getElementById('auth-guest').hidden = true;
+    document.getElementById('auth-employee').hidden = false;
+    document.getElementById('emp-name').textContent = state.employee.fullName || state.employee.email;
+    document.getElementById('emp-dept').textContent = state.employee.department
+      ? `${state.employee.department} · OTP nội bộ`
+      : 'Đã xác thực IT Asset';
+    showPanel('empty');
+    await loadTree();
+    const hashMatch = /#page=([^&]+)/.exec(window.location.hash || '');
     if (hashMatch) await openPage(decodeURIComponent(hashMatch[1]));
+    return;
   }
+
+  // Unauthenticated: strictly show internal OTP login gate.
+  document.getElementById('search-input').disabled = true;
+  document.getElementById('otp-mail-warning').hidden = Boolean(state.mailConfigured);
+  showPanel('otp');
 })();

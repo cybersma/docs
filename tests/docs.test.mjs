@@ -3,6 +3,7 @@ import assert from 'node:assert/strict';
 
 import { mapWorkspaceRole } from '../src/auth.js';
 import { buildSessionCookie, signSession } from '../src/crypto.js';
+import { requestEmployeeOtp, verifyEmployeeOtp } from '../src/employee-auth.js';
 import { handleRequest } from '../src/index.js';
 import { destroyWorkspaceData, exportWorkspaceSnapshot, restoreWorkspaceSnapshot, setWorkspaceLifecycle } from '../src/lifecycle.js';
 
@@ -44,6 +45,7 @@ function createMemoryD1() {
     ['docs_pages', []],
     ['docs_page_revisions', []],
     ['docs_files', []],
+    ['docs_otp_codes', []],
   ]);
 
   function exec(sql, bindings) {
@@ -203,6 +205,42 @@ function createMemoryD1() {
     if (q.includes('FROM docs_folders WHERE workspace_id = ?')) {
       return { results: tables.get('docs_folders').filter(r => r.workspace_id === bindings[0]).map(r => ({ ...r })), meta: { changes: 0 } };
     }
+    if (q.startsWith('SELECT id, created_at FROM docs_otp_codes WHERE workspace_id = ? AND email = ? AND created_at >= ?')) {
+      const rows = tables.get('docs_otp_codes')
+        .filter(r => r.workspace_id === bindings[0] && r.email === bindings[1] && Number(r.created_at) >= Number(bindings[2]))
+        .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+      return { results: rows.map(r => ({ id: r.id, created_at: r.created_at })), meta: { changes: 0 } };
+    }
+    if (q.startsWith('UPDATE docs_otp_codes SET consumed_at = ? WHERE workspace_id = ? AND email = ? AND consumed_at IS NULL')) {
+      let changes = 0;
+      for (const r of tables.get('docs_otp_codes')) {
+        if (r.workspace_id === bindings[1] && r.email === bindings[2] && r.consumed_at === null) { r.consumed_at = bindings[0]; changes += 1; }
+      }
+      return { results: [], meta: { changes } };
+    }
+    if (q.startsWith('INSERT INTO docs_otp_codes')) {
+      tables.get('docs_otp_codes').push({
+        workspace_id: bindings[0], id: bindings[1], email: bindings[2], code_hash: bindings[3],
+        attempts: 0, expires_at: bindings[4], consumed_at: null, created_at: bindings[5],
+      });
+      return { results: [], meta: { changes: 1 } };
+    }
+    if (q.startsWith('SELECT * FROM docs_otp_codes WHERE workspace_id = ? AND email = ? AND consumed_at IS NULL')) {
+      const rows = tables.get('docs_otp_codes')
+        .filter(r => r.workspace_id === bindings[0] && r.email === bindings[1] && r.consumed_at === null)
+        .sort((a, b) => Number(b.created_at) - Number(a.created_at));
+      return { results: rows.length ? [{ ...rows[0] }] : [], meta: { changes: 0 } };
+    }
+    if (q.startsWith('UPDATE docs_otp_codes SET consumed_at = ? WHERE workspace_id = ? AND id = ?')) {
+      const row = tables.get('docs_otp_codes').find(r => r.workspace_id === bindings[1] && r.id === bindings[2]);
+      if (row) row.consumed_at = bindings[0];
+      return { results: [], meta: { changes: row ? 1 : 0 } };
+    }
+    if (q.startsWith('UPDATE docs_otp_codes SET attempts = ?')) {
+      const row = tables.get('docs_otp_codes').find(r => r.workspace_id === bindings[bindings.length - 2] && r.id === bindings[bindings.length - 1]);
+      if (row) { row.attempts = bindings[0]; if (bindings.length === 4) row.consumed_at = bindings[1]; }
+      return { results: [], meta: { changes: row ? 1 : 0 } };
+    }
     const selectAll = q.match(/^SELECT \* FROM (\w+) WHERE workspace_id = \?$/);
     if (selectAll) {
       return { results: (tables.get(selectAll[1]) || []).filter(r => r.workspace_id === bindings[0]).map(r => ({ ...r })), meta: { changes: 0 } };
@@ -280,12 +318,67 @@ test('Docs separates public vs internal pages and serves cross-SaaS search API',
   }), env);
   assert.equal(priv.status, 201);
 
-  // Anonymous visitor on docs-mkt sees ONLY public page
+  // Anonymous visitor is strictly blocked (401 — internal-only Docs)
   const anonTree = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/tree'), env);
-  assert.equal(anonTree.status, 200);
-  const anonBody = await anonTree.json();
-  assert.equal(anonBody.pages.length, 1);
-  assert.equal(anonBody.pages[0].visibility, 'public');
+  assert.equal(anonTree.status, 401);
+  const anonSearch = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/search?q=vpn'), env);
+  assert.equal(anonSearch.status, 401);
+
+  // Employee OTP flow via centralized PLATFORM_SERVICE (directory + mail)
+  let capturedOtp = '';
+  const platformEnv = {
+    ...env,
+    PLATFORM_SERVICE: {
+      async fetch(req) {
+        const u = new URL(req.url);
+        if (u.pathname === '/api/internal/mail/status') {
+          return new Response(JSON.stringify({ ok: true, configured: true, providers: ['m365_graph'] }), { status: 200 });
+        }
+        if (u.pathname === '/api/internal/it-asset/directory') {
+          const q = (u.searchParams.get('q') || '').toLowerCase();
+          const all = [
+            { id: 'e1', employeeId: 'EMP01', username: 'anv', fullName: 'Nguyễn Văn A', email: 'a@company.com', department: 'MKT', status: 'ACTIVE' },
+            { id: 'e2', employeeId: 'EMP02', username: 'old', fullName: 'Nghỉ việc', email: 'inactive@company.com', department: 'HR', status: 'INACTIVE' },
+          ];
+          return new Response(JSON.stringify({ ok: true, employees: all.filter(x => !q || x.email.includes(q)) }), { status: 200 });
+        }
+        if (u.pathname === '/api/internal/mail/send') {
+          const body = JSON.parse(await req.text());
+          assert.equal(body.product, 'docs');
+          assert.equal(body.purpose, 'otp');
+          capturedOtp = (String(body.subject).match(/\b(\d{6})\b/) || [])[1] || '';
+          return new Response(JSON.stringify({ ok: true, provider: 'm365_graph' }), { status: 200 });
+        }
+        return new Response('not found', { status: 404 });
+      },
+    },
+  };
+  const ws = { workspaceId: 'ws_mkt', workspaceSlug: 'mkt', siteTitle: 'IT Knowledge Base' };
+  assert.equal((await requestEmployeeOtp(platformEnv, ws, 'outsider@gmail.com')).status, 403);
+  assert.equal((await requestEmployeeOtp(platformEnv, ws, 'inactive@company.com')).status, 403);
+  const reqOtp = await requestEmployeeOtp(platformEnv, ws, 'a@company.com', { nowSec: 1_800_000_000 });
+  assert.equal(reqOtp.ok, true);
+  assert.match(capturedOtp, /^\d{6}$/);
+  const verified = await verifyEmployeeOtp(platformEnv, ws, 'a@company.com', capturedOtp, { nowSec: 1_800_000_020 });
+  assert.equal(verified.ok, true);
+  const empCookie = verified.setCookie.split(';')[0];
+
+  // Employee OTP session sees ONLY public+published page, CANNOT see internal runbook or files/editor APIs
+  const empTree = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/tree', { headers: { cookie: empCookie } }), platformEnv);
+  assert.equal(empTree.status, 200);
+  const empBody = await empTree.json();
+  assert.equal(empBody.pages.length, 1);
+  assert.equal(empBody.pages[0].visibility, 'public');
+  assert.equal(empBody.canEdit, false);
+
+  const empTryFiles = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/files', { headers: { cookie: empCookie } }), platformEnv);
+  assert.equal(empTryFiles.status, 401);
+  const empTryCreate = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/pages', {
+    method: 'POST',
+    headers: { cookie: empCookie, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Should fail' }),
+  }), platformEnv);
+  assert.equal(empTryCreate.status, 401);
 
   // Authenticated agent sees BOTH pages
   const authTree = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/tree', { headers: { cookie: editorCookie } }), env);

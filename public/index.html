@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CyberSMA Docs — IT Wiki, SOP &amp; Runbook</title>
-  <link rel="stylesheet" href="app.css?v=3">
+  <link rel="stylesheet" href="app.css?v=4">
 </head>
 <body>
   <div class="docs-shell">
@@ -35,8 +35,15 @@
 
       <div class="sidebar-footer">
         <div id="auth-guest">
-          <a class="btn-ghost btn-block" href="/__docs_access">Đăng nhập CyberSMA SSO</a>
-          <small class="muted">Khách chỉ xem tài liệu Công khai.</small>
+          <a class="btn-ghost btn-block" href="/__docs_access">Đăng nhập IT (SSO)</a>
+          <small class="muted">Nhân viên nội bộ đăng nhập bằng OTP email công ty.</small>
+        </div>
+        <div id="auth-employee" hidden>
+          <div class="user-meta">
+            <strong id="emp-name">Nhân viên</strong>
+            <small id="emp-dept">Đã xác thực IT Asset</small>
+          </div>
+          <button type="button" class="btn-ghost btn-sm" id="emp-logout-btn">Đăng xuất</button>
         </div>
         <div id="auth-user" hidden>
           <div class="user-meta">
@@ -49,9 +56,34 @@
     </aside>
 
     <main class="content">
-      <div id="empty-state" class="empty-card">
+      <div id="otp-gate" class="empty-card otp-gate-card" hidden>
+        <h1>Đăng nhập nhân viên nội bộ</h1>
+        <p class="muted">Kho tài liệu hướng dẫn nội bộ dành riêng cho nhân viên có hồ sơ trên IT Asset. Nhập email công ty để nhận mã OTP 6 số.</p>
+        <div id="otp-mail-warning" class="warn-box" hidden>
+          Hệ thống gửi email OTP chưa sẵn sàng trên CyberSMA Platform. Vui lòng liên hệ quản trị viên.
+        </div>
+        <form id="otp-request-form" class="editor-form">
+          <input name="email" id="otp-email-input" type="email" required maxlength="160" placeholder="ten.nhanvien@company.com">
+          <button type="submit" class="btn-primary" id="otp-request-btn">Gửi mã OTP</button>
+        </form>
+        <form id="otp-verify-form" class="editor-form" hidden>
+          <div class="info-box" id="otp-sent-info">Đã gửi mã OTP gồm 6 chữ số tới email của bạn.</div>
+          <input name="code" id="otp-code-input" class="otp-code-input" inputmode="numeric" pattern="[0-9]{6}" maxlength="6" required placeholder="123456" autocomplete="one-time-code">
+          <div class="row-actions">
+            <button type="submit" class="btn-primary" id="otp-verify-btn">Xác nhận đăng nhập</button>
+            <button type="button" class="btn-ghost" id="otp-resend-btn">Gửi lại mã</button>
+            <button type="button" class="btn-ghost" id="otp-change-email-btn">Đổi email</button>
+          </div>
+        </form>
+        <div class="otp-sso-note">
+          <span>Bạn là IT Agent / Admin?</span>
+          <a href="/__docs_access">Đăng nhập bằng CyberSMA SSO →</a>
+        </div>
+      </div>
+
+      <div id="empty-state" class="empty-card" hidden>
         <h1>IT Wiki, SOP &amp; Runbook</h1>
-        <p class="muted">Kênh tri thức nội bộ IT: tra cứu SOP, runbook, tham chiếu thiết bị và tải biểu mẫu/file mẫu mới nhất (yêu cầu đăng nhập SSO).</p>
+        <p class="muted">Kênh tri thức nội bộ IT: tra cứu SOP, hướng dẫn sử dụng và tài liệu công ty.</p>
         <div id="public-highlights" class="card-grid"></div>
       </div>
 
@@ -193,6 +225,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=2" defer></script>
+  <script src="app.js?v=3" defer></script>
 </body>
 </html>

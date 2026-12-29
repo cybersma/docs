@@ -47,7 +47,7 @@ export async function getSession(request, env) {
   if (!secret) return null;
   const token = readCookie(request, SESSION_COOKIE_NAME);
   const session = await verifySessionToken(token, secret);
-  if (!session) return null;
+  if (!session || session.typ === 'employee') return null;
   const tenantSlug = extractTenantDocsSlug(request);
   if (tenantSlug && session.workspaceSlug && session.workspaceSlug.toLowerCase() !== tenantSlug) {
     return null;

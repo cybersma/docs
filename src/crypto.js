@@ -1,4 +1,5 @@
 export const SESSION_COOKIE_NAME = 'docs_session';
+export const EMPLOYEE_COOKIE_NAME = 'docs_employee_session';
 export const SESSION_TTL_SECONDS = 60 * 60 * 24 * 7;
 
 const encoder = new TextEncoder();
@@ -74,12 +75,39 @@ export function readCookie(request, name) {
   return match ? match.slice(name.length + 1) : '';
 }
 
+export function randomOtpCode() {
+  const buf = new Uint32Array(1);
+  const limit = 4_294_000_000;
+  let value;
+  do {
+    crypto.getRandomValues(buf);
+    value = buf[0];
+  } while (value >= limit);
+  return String(value % 1_000_000).padStart(6, '0');
+}
+
+export function buildCookie(name, token, maxAge = SESSION_TTL_SECONDS) {
+  return `${name}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+}
+
+export function clearCookie(name) {
+  return `${name}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+}
+
 export function buildSessionCookie(token, maxAge = SESSION_TTL_SECONDS) {
-  return `${SESSION_COOKIE_NAME}=${token}; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=${maxAge}`;
+  return buildCookie(SESSION_COOKIE_NAME, token, maxAge);
 }
 
 export function clearSessionCookie() {
-  return `${SESSION_COOKIE_NAME}=; Path=/; HttpOnly; Secure; SameSite=Lax; Max-Age=0`;
+  return clearCookie(SESSION_COOKIE_NAME);
+}
+
+export function buildEmployeeCookie(token, maxAge = SESSION_TTL_SECONDS) {
+  return buildCookie(EMPLOYEE_COOKIE_NAME, token, maxAge);
+}
+
+export function clearEmployeeCookie() {
+  return clearCookie(EMPLOYEE_COOKIE_NAME);
 }
 
 export function slugify(input) {

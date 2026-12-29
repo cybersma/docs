@@ -12,6 +12,10 @@ export const PRODUCT_TABLES = [
   'docs_files',
 ];
 
+export const DESTROY_ONLY_TABLES = [
+  'docs_otp_codes',
+];
+
 function assertWorkspaceId(workspaceId) {
   const value = String(workspaceId || '').trim();
   if (!value || value.toLowerCase() === 'legacy') {
@@ -105,7 +109,8 @@ export async function destroyWorkspaceData(db, workspaceId, r2Bucket = null) {
       // Best-effort R2 cleanup; proceed with D1 deletion.
     }
   }
-  const results = await db.batch([...PRODUCT_TABLES].reverse().map(table =>
+  const tablesToWipe = [...DESTROY_ONLY_TABLES, ...[...PRODUCT_TABLES].reverse()];
+  const results = await db.batch(tablesToWipe.map(table =>
     db.prepare(`DELETE FROM ${table} WHERE workspace_id = ?`).bind(ws),
   ));
   const deletedRows = results.reduce((sum, res) => sum + Number(res?.meta?.changes || 0), 0);

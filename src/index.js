@@ -11,6 +11,14 @@ import {
 } from './auth.js';
 import { clearSessionCookie, slugify } from './crypto.js';
 import {
+  clearEmployeeSessionResponse,
+  getEmployeeSession,
+  isPlatformMailConfigured,
+  publicEmployeeProfile,
+  requestEmployeeOtp,
+  verifyEmployeeOtp,
+} from './employee-auth.js';
+import {
   destroyWorkspaceData,
   exportWorkspaceSnapshot,
   getWorkspaceLifecycle,
@@ -32,12 +40,13 @@ const ALLOWED_FILE_EXTENSIONS = new Set([
 ]);
 const ALLOWED_FILE_CATEGORIES = new Set(['form', 'template', 'policy', 'script', 'other']);
 
-function json(body, status = 200) {
+function json(body, status = 200, extraHeaders = {}) {
   return new Response(JSON.stringify(body), {
     status,
     headers: {
       'content-type': 'application/json; charset=utf-8',
       'cache-control': 'no-store',
+      ...extraHeaders,
     },
   });
 }
@@ -185,7 +194,10 @@ async function resolveWorkspaceContext(request, env) {
       workspaceSlug: session.workspaceSlug || extractTenantDocsSlug(request) || '',
       lifecycle,
       session,
+      employeeSession: null,
       isAuthenticated: true,
+      isAgent: true,
+      isEmployee: false,
     };
   }
   const slug = extractTenantDocsSlug(request);
@@ -194,13 +206,17 @@ async function resolveWorkspaceContext(request, env) {
     'SELECT workspace_id, workspace_slug, lifecycle_status, site_title FROM docs_workspace_settings WHERE lower(workspace_slug) = lower(?) LIMIT 1',
   ).bind(slug).first();
   if (!row) return null;
+  const employeeSession = await getEmployeeSession(request, env, row.workspace_id);
   return {
     workspaceId: row.workspace_id,
     workspaceSlug: row.workspace_slug,
     lifecycle: row.lifecycle_status || 'active',
     siteTitle: row.site_title || 'IT Knowledge Base',
     session: null,
+    employeeSession,
     isAuthenticated: false,
+    isAgent: false,
+    isEmployee: Boolean(employeeSession),
   };
 }
 
@@ -353,6 +369,53 @@ export async function handleRequest(request, env, ctx) {
     });
   }
 
+  // --- Internal Employee Email OTP (via CyberSMA Platform + IT Asset directory) ---
+  if (path === '/api/public/info' && request.method === 'GET') {
+    const ws = await resolveWorkspaceContext(request, env);
+    if (!ws) return json({ error: 'Workspace Docs chưa được kích hoạt.' }, 404);
+    if (ws.lifecycle !== 'active') return json({ error: `Docs đang ở trạng thái ${ws.lifecycle}.` }, 503);
+    const settings = await env.DB.prepare(
+      'SELECT site_title, workspace_slug FROM docs_workspace_settings WHERE workspace_id = ? LIMIT 1',
+    ).bind(ws.workspaceId).first();
+    return json({
+      siteTitle: settings?.site_title || ws.siteTitle || 'IT Knowledge Base',
+      workspaceSlug: settings?.workspace_slug || ws.workspaceSlug,
+      authMode: 'employee_otp',
+      mailConfigured: await isPlatformMailConfigured(env),
+    });
+  }
+  if (path === '/api/public/auth/me' && request.method === 'GET') {
+    const ws = await resolveWorkspaceContext(request, env);
+    if (!ws) return json({ authenticated: false, employee: null });
+    return json(publicEmployeeProfile(ws.employeeSession));
+  }
+  if (path === '/api/public/auth/otp/request' && request.method === 'POST') {
+    const ws = await resolveWorkspaceContext(request, env);
+    if (!ws) return json({ error: 'Workspace Docs chưa được kích hoạt.' }, 404);
+    if (ws.lifecycle !== 'active') return json({ error: `Docs đang ở trạng thái ${ws.lifecycle}.` }, 503);
+    const body = await readJson(request);
+    const result = await requestEmployeeOtp(env, ws, body.email);
+    const { status, ...payload } = result;
+    if (result.ok) trackUsage(ctx, env, ws.workspaceId, startMs, 2, 2);
+    return json(payload, status);
+  }
+  if (path === '/api/public/auth/otp/verify' && request.method === 'POST') {
+    const ws = await resolveWorkspaceContext(request, env);
+    if (!ws) return json({ error: 'Workspace Docs chưa được kích hoạt.' }, 404);
+    if (ws.lifecycle !== 'active') return json({ error: `Docs đang ở trạng thái ${ws.lifecycle}.` }, 503);
+    const body = await readJson(request);
+    const result = await verifyEmployeeOtp(env, ws, body.email, body.code);
+    if (!result.ok) {
+      const { status, ...payload } = result;
+      return json(payload, status);
+    }
+    trackUsage(ctx, env, ws.workspaceId, startMs, 2, 1);
+    return json({ ok: true, employee: result.employee }, 200, { 'set-cookie': result.setCookie });
+  }
+  if (path === '/api/public/auth/logout' && request.method === 'POST') {
+    return clearEmployeeSessionResponse();
+  }
+
   // --- Workspace Settings ---
   if (path === '/api/settings' && request.method === 'PUT') {
     const auth = await requireEditor(request, env);
@@ -366,12 +429,18 @@ export async function handleRequest(request, env, ctx) {
     return json({ ok: true, siteTitle });
   }
 
-  // --- Tree & Search (public sees only public+published; authenticated sees all) ---
+  // --- Tree & Search (internal-only: requires Agent SSO OR Employee OTP) ---
   if (path === '/api/tree' && request.method === 'GET') {
     const wsCtx = await resolveWorkspaceContext(request, env);
     if (!wsCtx) return json({ error: 'Workspace Docs chưa được kích hoạt.' }, 404);
     if (wsCtx.lifecycle !== 'active') return json({ error: `Docs đang ở trạng thái ${wsCtx.lifecycle}.` }, 503);
-    const includeInternal = wsCtx.isAuthenticated;
+    if (!wsCtx.isAgent && !wsCtx.isEmployee) {
+      return json({
+        error: 'Vui lòng đăng nhập bằng OTP email công ty hoặc CyberSMA SSO.',
+        errorCode: 'AUTH_REQUIRED',
+      }, 401);
+    }
+    const includeInternal = wsCtx.isAgent;
     const visFolder = includeInternal ? '' : "AND visibility = 'public'";
     const visPage = includeInternal ? '' : "AND visibility = 'public' AND status = 'published'";
     const [settingsRes, foldersRes, pagesRes] = await env.DB.batch([
@@ -400,9 +469,12 @@ export async function handleRequest(request, env, ctx) {
   if (path === '/api/search' && request.method === 'GET') {
     const wsCtx = await resolveWorkspaceContext(request, env);
     if (!wsCtx || wsCtx.lifecycle !== 'active') return json({ items: [] });
+    if (!wsCtx.isAgent && !wsCtx.isEmployee) {
+      return json({ error: 'Vui lòng đăng nhập bằng OTP email công ty hoặc CyberSMA SSO.', errorCode: 'AUTH_REQUIRED' }, 401);
+    }
     const q = url.searchParams.get('q') || '';
     const items = await searchDocs(env.DB, wsCtx.workspaceId, q, {
-      includeInternal: wsCtx.isAuthenticated,
+      includeInternal: wsCtx.isAgent,
       limit: Number(url.searchParams.get('limit') || 20),
     });
     trackUsage(ctx, env, wsCtx.workspaceId, startMs, 10, 0);
@@ -529,7 +601,10 @@ export async function handleRequest(request, env, ctx) {
     if (request.method === 'GET') {
       const wsCtx = await resolveWorkspaceContext(request, env);
       if (!wsCtx || wsCtx.lifecycle !== 'active') return json({ error: 'Không tìm thấy workspace Docs.' }, 404);
-      const visClause = wsCtx.isAuthenticated ? '' : "AND visibility = 'public' AND status = 'published'";
+      if (!wsCtx.isAgent && !wsCtx.isEmployee) {
+        return json({ error: 'Vui lòng đăng nhập bằng OTP email công ty hoặc CyberSMA SSO.', errorCode: 'AUTH_REQUIRED' }, 401);
+      }
+      const visClause = wsCtx.isAgent ? '' : "AND visibility = 'public' AND status = 'published'";
       const row = await env.DB.prepare(
         `SELECT * FROM docs_pages WHERE workspace_id = ? AND (id = ? OR slug = ?) ${visClause} LIMIT 1`,
       ).bind(wsCtx.workspaceId, key, key).first();
