@@ -19,7 +19,10 @@ import {
 } from './lifecycle.js';
 import { sharedDocsUsage } from './usage.js';
 
+const APP_VERSION = '0.2.0';
 const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const MAX_WORKSPACE_FILES = 100;
+const MAX_WORKSPACE_STORAGE_BYTES = 100 * 1024 * 1024;
 const ALLOWED_FILE_EXTENSIONS = new Set([
   '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
   '.odt', '.ods', '.csv', '.txt', '.md', '.rtf', '.zip',
@@ -43,6 +46,7 @@ function healthResponse() {
   return json({
     status: 'ok',
     product: 'docs',
+    version: APP_VERSION,
     contractVersion: '1',
     deploymentStatus: 'active',
     db: 'cybersma-saas-shared',
@@ -632,7 +636,7 @@ export async function handleRequest(request, env, ctx) {
       binds.push(like, like, like, like);
     }
     const res = await env.DB.prepare(
-      `SELECT * FROM docs_files WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT 200`,
+      `SELECT * FROM docs_files WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT 100`,
     ).bind(...binds).all();
     const files = (res?.results || []).map(mapFileRow);
     trackUsage(ctx, env, auth.session.workspaceId, startMs, Math.max(1, files.length), 0);
@@ -666,6 +670,24 @@ export async function handleRequest(request, env, ctx) {
     }
     if (bytes.byteLength > MAX_FILE_BYTES) {
       return json({ error: 'File vượt quá giới hạn dung lượng 20 MB.' }, 400);
+    }
+
+    const quota = await env.DB.prepare(
+      'SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM docs_files WHERE workspace_id = ?',
+    ).bind(auth.session.workspaceId).first();
+    const currentCount = Number(quota?.file_count || 0);
+    const currentBytes = Number(quota?.total_bytes || 0);
+    if (currentCount >= MAX_WORKSPACE_FILES) {
+      return json({
+        error: `Workspace đã đạt giới hạn ${MAX_WORKSPACE_FILES} file mẫu. Vui lòng xóa bớt file cũ hoặc cập nhật phiên bản trên file hiện có.`,
+        errorCode: 'DOCS_FILES_COUNT_QUOTA_EXCEEDED',
+      }, 429);
+    }
+    if (currentBytes + bytes.byteLength > MAX_WORKSPACE_STORAGE_BYTES) {
+      return json({
+        error: 'Workspace đã đạt giới hạn dung lượng 100 MB cho kho Biểu mẫu & File mẫu.',
+        errorCode: 'DOCS_FILES_STORAGE_QUOTA_EXCEEDED',
+      }, 429);
     }
 
     const id = crypto.randomUUID();

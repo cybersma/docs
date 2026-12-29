@@ -1,6 +1,6 @@
 {
   "name": "cybersma-docs",
-  "version": "0.1.0",
+  "version": "0.2.0",
   "private": true,
   "type": "module",
   "description": "CyberSMA Docs — IT Wiki, SOP & Runbook SaaS on Shared D1 (cybersma-saas-shared)",

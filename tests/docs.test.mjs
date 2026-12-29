@@ -113,6 +113,11 @@ function createMemoryD1() {
       });
       return { results: [], meta: { changes: 1 } };
     }
+    if (q.startsWith('SELECT COUNT(*) AS file_count')) {
+      const wsRows = tables.get('docs_files').filter(r => r.workspace_id === bindings[0]);
+      const totalBytes = wsRows.reduce((sum, r) => sum + Number(r.size_bytes || 0), 0);
+      return { results: [{ file_count: wsRows.length, total_bytes: totalBytes }], meta: { changes: 0 } };
+    }
     if (q.startsWith('SELECT r2_key FROM docs_files WHERE workspace_id = ?')) {
       return {
         results: tables.get('docs_files').filter(r => r.workspace_id === bindings[0]).map(r => ({ r2_key: r.r2_key })),
@@ -319,6 +324,14 @@ test('Internal forms & templates library enforces SSO, RBAC, versioning, safe do
   const editorA = await cookieFor(env, { workspaceId: 'ws_a', workspaceSlug: 'a', workspaceRole: 'owner' });
   const viewerA = await cookieFor(env, { workspaceId: 'ws_a', workspaceSlug: 'a', workspaceRole: 'viewer' });
   const editorB = await cookieFor(env, { workspaceId: 'ws_b', workspaceSlug: 'b', workspaceRole: 'owner' });
+
+  // Health endpoint exposes matching release version
+  const healthRes = await handleRequest(new Request('https://cybersma-docs.nguyenmanmkt.workers.dev/api/health'), env);
+  assert.equal(healthRes.status, 200);
+  const healthBody = await healthRes.json();
+  assert.equal(healthBody.status, 'ok');
+  assert.equal(healthBody.product, 'docs');
+  assert.equal(healthBody.version, '0.2.0');
 
   // Anonymous access is strictly blocked (401)
   const anonList = await handleRequest(new Request('https://docs-a.cybersma.org/api/files'), env);
