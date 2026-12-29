@@ -94,7 +94,13 @@ h2 { margin: 0 0 10px; font-size: 1.15rem; }
 .modal { border: 1px solid var(--border); border-radius: 14px; padding: 20px; width: min(440px, 92vw); }
 .modal-wide { width: min(580px, 94vw); }
 .toast { position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: .86rem; z-index: 50; }
-.otp-gate-card { max-width: 520px; margin: 36px auto; }
+.docs-shell.is-auth-gate { grid-template-columns: 1fr; }
+.docs-shell.is-auth-gate .sidebar { display: none; }
+.docs-shell.is-auth-gate .content { max-width: 100%; display: grid; place-items: center; min-height: 100vh; padding: 24px 16px; }
+.otp-gate-card { width: min(460px, 100%); margin: 0; }
+.otp-brand { display: flex; align-items: center; gap: 10px; margin-bottom: 18px; padding-bottom: 14px; border-bottom: 1px solid var(--border); }
+.otp-brand strong { display: block; font-size: .95rem; }
+.otp-brand small { color: var(--muted); font-size: .76rem; }
 .otp-code-input { letter-spacing: 6px; font-size: 1.2rem; font-weight: 700; text-align: center; }
 .info-box { border: 1px solid #bfdbfe; background: #eff6ff; color: #1e3a8a; border-radius: 10px; padding: 10px 12px; font-size: .85rem; }
 .warn-box { border: 1px solid #fde68a; background: #fffbeb; color: #92400e; border-radius: 10px; padding: 10px 12px; font-size: .85rem; margin-bottom: 12px; }

@@ -4,10 +4,10 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CyberSMA Docs — IT Wiki, SOP &amp; Runbook</title>
-  <link rel="stylesheet" href="app.css?v=4">
+  <link rel="stylesheet" href="app.css?v=5">
 </head>
 <body>
-  <div class="docs-shell">
+  <div class="docs-shell is-auth-gate">
     <aside class="sidebar">
       <div class="brand">
         <div class="brand-mark">D</div>
@@ -34,10 +34,6 @@
       <nav class="tree" id="docs-tree" aria-label="Cây tài liệu"></nav>
 
       <div class="sidebar-footer">
-        <div id="auth-guest">
-          <a class="btn-ghost btn-block" href="/__docs_access">Đăng nhập IT (SSO)</a>
-          <small class="muted">Nhân viên nội bộ đăng nhập bằng OTP email công ty.</small>
-        </div>
         <div id="auth-employee" hidden>
           <div class="user-meta">
             <strong id="emp-name">Nhân viên</strong>
@@ -57,6 +53,13 @@
 
     <main class="content">
       <div id="otp-gate" class="empty-card otp-gate-card" hidden>
+        <div class="otp-brand">
+          <div class="brand-mark">D</div>
+          <div>
+            <strong id="otp-site-title">IT Knowledge Base</strong>
+            <small id="otp-workspace-badge">CyberSMA Docs</small>
+          </div>
+        </div>
         <h1>Đăng nhập nhân viên nội bộ</h1>
         <p class="muted">Kho tài liệu hướng dẫn nội bộ dành riêng cho nhân viên có hồ sơ trên IT Asset. Nhập email công ty để nhận mã OTP 6 số.</p>
         <div id="otp-mail-warning" class="warn-box" hidden>
@@ -76,8 +79,8 @@
           </div>
         </form>
         <div class="otp-sso-note">
-          <span>Bạn là IT Agent / Admin?</span>
-          <a href="/__docs_access">Đăng nhập bằng CyberSMA SSO →</a>
+          <span>IT Agent / Admin?</span>
+          <a href="/__docs_access">Đăng nhập CyberSMA SSO →</a>
         </div>
       </div>
 
@@ -225,6 +228,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=3" defer></script>
+  <script src="app.js?v=4" defer></script>
 </body>
 </html>

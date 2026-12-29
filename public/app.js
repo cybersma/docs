@@ -149,6 +149,8 @@ function renderMarkdown(container, markdown) {
 
 function showPanel(name) {
   state.activePanel = name;
+  const shell = document.querySelector('.docs-shell');
+  if (shell) shell.classList.toggle('is-auth-gate', name === 'otp');
   const otpGate = document.getElementById('otp-gate');
   if (otpGate) otpGate.hidden = name !== 'otp';
   document.getElementById('empty-state').hidden = name !== 'empty';
@@ -694,8 +696,17 @@ function bindEvents() {
   bindEvents();
   try {
     const info = await api('/api/public/info');
-    if (info.siteTitle) document.getElementById('site-title').textContent = info.siteTitle;
-    if (info.workspaceSlug) document.getElementById('workspace-badge').textContent = `docs-${info.workspaceSlug}.cybersma.org`;
+    if (info.siteTitle) {
+      document.getElementById('site-title').textContent = info.siteTitle;
+      const otpSiteTitle = document.getElementById('otp-site-title');
+      if (otpSiteTitle) otpSiteTitle.textContent = info.siteTitle;
+    }
+    if (info.workspaceSlug) {
+      const badgeText = `docs-${info.workspaceSlug}.cybersma.org`;
+      document.getElementById('workspace-badge').textContent = badgeText;
+      const otpWorkspaceBadge = document.getElementById('otp-workspace-badge');
+      if (otpWorkspaceBadge) otpWorkspaceBadge.textContent = badgeText;
+    }
     state.mailConfigured = info.mailConfigured !== false;
   } catch { /* ignore when not yet provisioned */ }
 
@@ -705,7 +716,6 @@ function bindEvents() {
     state.me = { authenticated: false, canEdit: false };
   }
   if (state.me?.authenticated) {
-    document.getElementById('auth-guest').hidden = true;
     document.getElementById('auth-employee').hidden = true;
     document.getElementById('auth-user').hidden = false;
     document.getElementById('user-name').textContent = state.me.name || state.me.email;
@@ -734,7 +744,6 @@ function bindEvents() {
   }
 
   if (state.employee) {
-    document.getElementById('auth-guest').hidden = true;
     document.getElementById('auth-employee').hidden = false;
     document.getElementById('emp-name').textContent = state.employee.fullName || state.employee.email;
     document.getElementById('emp-dept').textContent = state.employee.department
