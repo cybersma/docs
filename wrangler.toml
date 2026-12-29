@@ -1,0 +1,29 @@
+name = "cybersma-docs"
+main = "src/index.js"
+compatibility_date = "2026-12-01"
+workers_dev = true
+
+[assets]
+binding = "ASSETS"
+directory = "./public"
+not_found_handling = "single-page-application"
+run_worker_first = ["/api/*", "/__docs_access", "/__docs_sso_callback"]
+
+[vars]
+PRODUCT_CODE = "docs"
+PRODUCT_PREFIX = "docs"
+PLATFORM_SSO_START_URL = "https://cybersma.org/api/auth/sso/start"
+PLATFORM_SSO_VERIFY_URL = "https://cybersma.org/api/internal/docs/sso/verify"
+PLATFORM_USAGE_INGEST_URL = "https://cybersma.org/api/internal/usage/ingest"
+PLATFORM_USAGE_STATUS_URL = "https://cybersma.org/api/internal/usage/status"
+
+[[d1_databases]]
+binding = "DB"
+database_name = "cybersma-saas-shared"
+database_id = "f7b15248-1218-4fc4-bcbb-0ddc1a49adb6"
+migrations_dir = "migrations"
+migrations_table = "docs_d1_migrations"
+
+[[services]]
+binding = "PLATFORM_SERVICE"
+service = "cybersma-platform"

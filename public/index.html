@@ -1,0 +1,129 @@
+<!doctype html>
+<html lang="vi">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>CyberSMA Docs — IT Wiki, SOP &amp; Runbook</title>
+  <link rel="stylesheet" href="app.css?v=1">
+</head>
+<body>
+  <div class="docs-shell">
+    <aside class="sidebar">
+      <div class="brand">
+        <div class="brand-mark">D</div>
+        <div>
+          <strong id="site-title">IT Knowledge Base</strong>
+          <small id="workspace-badge">CyberSMA Docs</small>
+        </div>
+      </div>
+
+      <div class="search-box">
+        <input id="search-input" type="search" placeholder="Tìm SOP, runbook, thiết bị..." autocomplete="off">
+      </div>
+
+      <div class="sidebar-actions" id="editor-actions" hidden>
+        <button type="button" class="btn-primary btn-sm" id="new-page-btn">+ Trang mới</button>
+        <button type="button" class="btn-ghost btn-sm" id="new-folder-btn">+ Thư mục</button>
+      </div>
+
+      <nav class="tree" id="docs-tree" aria-label="Cây tài liệu"></nav>
+
+      <div class="sidebar-footer">
+        <div id="auth-guest">
+          <a class="btn-ghost btn-block" href="/__docs_access">Đăng nhập CyberSMA SSO</a>
+          <small class="muted">Khách chỉ xem tài liệu Công khai.</small>
+        </div>
+        <div id="auth-user" hidden>
+          <div class="user-meta">
+            <strong id="user-name">User</strong>
+            <small id="user-role">VIEWER</small>
+          </div>
+          <button type="button" class="btn-ghost btn-sm" id="logout-btn">Đăng xuất</button>
+        </div>
+      </div>
+    </aside>
+
+    <main class="content">
+      <div id="empty-state" class="empty-card">
+        <h1>IT Wiki, SOP &amp; Runbook</h1>
+        <p class="muted">Chọn một tài liệu ở cột trái, tìm kiếm nhanh theo từ khóa hoặc mã thiết bị IT Asset.</p>
+        <div id="public-highlights" class="card-grid"></div>
+      </div>
+
+      <article id="page-view" class="page-card" hidden>
+        <header class="page-head">
+          <div>
+            <div class="badges" id="page-badges"></div>
+            <h1 id="page-title"></h1>
+            <p class="subtitle" id="page-summary"></p>
+            <div class="meta-line" id="page-meta"></div>
+          </div>
+          <div class="row-actions" id="page-actions" hidden>
+            <button type="button" class="btn-ghost" id="history-btn">Lịch sử</button>
+            <button type="button" class="btn-primary" id="edit-page-btn">Chỉnh sửa</button>
+            <button type="button" class="btn-danger" id="delete-page-btn">Xóa</button>
+          </div>
+        </header>
+        <div id="page-refs" class="refs-bar" hidden></div>
+        <div id="page-body" class="markdown-body"></div>
+      </article>
+
+      <section id="editor-view" class="page-card" hidden>
+        <div class="page-head">
+          <h1 id="editor-heading">Tạo tài liệu mới</h1>
+          <div class="row-actions">
+            <button type="button" class="btn-ghost" id="cancel-edit-btn">Hủy</button>
+            <button type="button" class="btn-primary" id="save-page-btn">Lưu &amp; Xuất bản</button>
+          </div>
+        </div>
+        <form id="page-form" class="editor-form">
+          <input name="title" placeholder="Tiêu đề tài liệu (vd: Hướng dẫn cài VPN công ty)" required maxlength="200">
+          <input name="summary" placeholder="Tóm tắt ngắn gọn (hiển thị khi tìm kiếm từ Desk)..." maxlength="300">
+          <div class="form-row">
+            <select name="folderId" id="folder-select"><option value="">Không thuộc thư mục</option></select>
+            <select name="visibility">
+              <option value="public">Công khai (nhân viên &amp; Desk gợi ý)</option>
+              <option value="internal">Nội bộ IT (Runbook / Admin)</option>
+            </select>
+            <select name="status">
+              <option value="published">Published</option>
+              <option value="draft">Draft</option>
+            </select>
+          </div>
+          <div class="form-row-2">
+            <input name="tags" placeholder="Tags (phân cách bằng dấu phẩy: vpn, wifi, email)">
+            <input name="assetRefs" placeholder="Mã thiết bị / dòng máy IT Asset (vd: Dell Latitude 5440, FW-HCM-01)">
+          </div>
+          <textarea name="contentMd" rows="16" placeholder="# Bước 1: ...\n\nHỗ trợ Markdown: heading, danh sách, code block, ```mermaid ...```"></textarea>
+        </form>
+      </section>
+
+      <section id="history-panel" class="page-card" hidden>
+        <div class="page-head">
+          <h2>Lịch sử phiên bản</h2>
+          <button type="button" class="btn-ghost" id="close-history-btn">Đóng</button>
+        </div>
+        <div id="history-list" class="list-stack"></div>
+      </section>
+    </main>
+  </div>
+
+  <dialog id="folder-dialog" class="modal">
+    <form id="folder-form" method="dialog" class="editor-form">
+      <h2>Tạo thư mục mới</h2>
+      <input name="name" placeholder="Tên thư mục (vd: Runbook Sự cố, Hướng dẫn nhân viên)" required maxlength="100">
+      <select name="visibility">
+        <option value="public">Công khai</option>
+        <option value="internal">Nội bộ IT</option>
+      </select>
+      <div class="row-actions">
+        <button type="button" class="btn-ghost" id="cancel-folder-btn">Hủy</button>
+        <button type="submit" class="btn-primary">Tạo</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="toast" class="toast" hidden></div>
+  <script src="app.js?v=1" defer></script>
+</body>
+</html>

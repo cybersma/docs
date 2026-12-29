@@ -1,0 +1,19 @@
+{
+  "name": "cybersma-docs",
+  "version": "0.1.0",
+  "private": true,
+  "type": "module",
+  "description": "CyberSMA Docs — IT Wiki, SOP & Runbook SaaS on Shared D1 (cybersma-saas-shared)",
+  "engines": {
+    "node": ">=24"
+  },
+  "scripts": {
+    "check:shared-d1": "node scripts/check-shared-d1-migrations.mjs --prefix docs --migrations migrations --wrangler wrangler.toml --require-shared",
+    "test": "node --test tests/*.test.mjs",
+    "migrate:remote": "wrangler d1 migrations apply cybersma-saas-shared --remote",
+    "deploy": "wrangler deploy"
+  },
+  "devDependencies": {
+    "wrangler": "^4.171.1"
+  }
+}
