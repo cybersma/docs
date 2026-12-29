@@ -9,6 +9,7 @@ export const PRODUCT_TABLES = [
   'docs_folders',
   'docs_pages',
   'docs_page_revisions',
+  'docs_files',
 ];
 
 function assertWorkspaceId(workspaceId) {
@@ -86,13 +87,29 @@ export async function exportWorkspaceSnapshot(db, workspaceId) {
   };
 }
 
-export async function destroyWorkspaceData(db, workspaceId) {
+export async function destroyWorkspaceData(db, workspaceId, r2Bucket = null) {
   const ws = assertWorkspaceId(workspaceId);
+  let deletedFiles = 0;
+  if (r2Bucket) {
+    try {
+      const filesRes = await db.prepare('SELECT r2_key FROM docs_files WHERE workspace_id = ?').bind(ws).all();
+      const keys = (filesRes?.results || []).map(row => row.r2_key).filter(Boolean);
+      const chunkSize = 500;
+      for (let i = 0; i < keys.length; i += chunkSize) {
+        const chunk = keys.slice(i, i + chunkSize);
+        if (!chunk.length) continue;
+        await r2Bucket.delete(chunk);
+        deletedFiles += chunk.length;
+      }
+    } catch {
+      // Best-effort R2 cleanup; proceed with D1 deletion.
+    }
+  }
   const results = await db.batch([...PRODUCT_TABLES].reverse().map(table =>
     db.prepare(`DELETE FROM ${table} WHERE workspace_id = ?`).bind(ws),
   ));
   const deletedRows = results.reduce((sum, res) => sum + Number(res?.meta?.changes || 0), 0);
-  return { ok: true, status: 'ok', deleted: true, deletedRows };
+  return { ok: true, status: 'ok', deleted: true, deletedRows, deletedFiles };
 }
 
 export async function restoreWorkspaceSnapshot(db, workspaceId, snapshot) {

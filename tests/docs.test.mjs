@@ -6,6 +6,36 @@ import { buildSessionCookie, signSession } from '../src/crypto.js';
 import { handleRequest } from '../src/index.js';
 import { destroyWorkspaceData, exportWorkspaceSnapshot, restoreWorkspaceSnapshot, setWorkspaceLifecycle } from '../src/lifecycle.js';
 
+function createMemoryR2() {
+  const objects = new Map();
+  return {
+    objects,
+    async put(key, value, options = {}) {
+      const bytes = value instanceof ArrayBuffer
+        ? new Uint8Array(value.slice(0))
+        : value instanceof Uint8Array
+          ? new Uint8Array(value)
+          : new TextEncoder().encode(String(value));
+      objects.set(key, { bytes, options });
+    },
+    async get(key) {
+      const hit = objects.get(key);
+      if (!hit) return null;
+      return {
+        body: hit.bytes,
+        size: hit.bytes.byteLength,
+        httpMetadata: hit.options.httpMetadata || {},
+        customMetadata: hit.options.customMetadata || {},
+        async arrayBuffer() { return hit.bytes.buffer.slice(hit.bytes.byteOffset, hit.bytes.byteOffset + hit.bytes.byteLength); },
+      };
+    },
+    async delete(keyOrKeys) {
+      const keys = Array.isArray(keyOrKeys) ? keyOrKeys : [keyOrKeys];
+      for (const k of keys) objects.delete(k);
+    },
+  };
+}
+
 function createMemoryD1() {
   const tables = new Map([
     ['docs_workspace_settings', []],
@@ -13,6 +43,7 @@ function createMemoryD1() {
     ['docs_folders', []],
     ['docs_pages', []],
     ['docs_page_revisions', []],
+    ['docs_files', []],
   ]);
 
   function exec(sql, bindings) {
@@ -60,6 +91,90 @@ function createMemoryD1() {
     if (q.startsWith('SELECT id FROM docs_pages WHERE workspace_id = ? AND slug = ?')) {
       const hit = tables.get('docs_pages').find(r => r.workspace_id === bindings[0] && r.slug === bindings[1]);
       return { results: hit ? [{ id: hit.id }] : [], meta: { changes: 0 } };
+    }
+    if (q.startsWith('SELECT * FROM docs_pages WHERE workspace_id = ? AND (id = ? OR slug = ?)')) {
+      const ws = bindings[0];
+      const key = bindings[1];
+      const onlyPublic = q.includes("visibility = 'public'");
+      const hit = tables.get('docs_pages').find(r =>
+        r.workspace_id === ws
+        && (r.id === key || r.slug === key)
+        && (!onlyPublic || (r.visibility === 'public' && r.status === 'published')),
+      );
+      return { results: hit ? [{ ...hit }] : [], meta: { changes: 0 } };
+    }
+    if (q.startsWith('INSERT INTO docs_files')) {
+      tables.get('docs_files').push({
+        workspace_id: bindings[0], id: bindings[1], folder_id: bindings[2], page_id: bindings[3],
+        title: bindings[4], description: bindings[5], category: bindings[6], file_name: bindings[7],
+        mime_type: bindings[8], size_bytes: bindings[9], r2_key: bindings[10], sha256: bindings[11],
+        tags_json: bindings[12], version: 1, download_count: 0, uploaded_by: bindings[13],
+        created_at: bindings[14], updated_at: bindings[15],
+      });
+      return { results: [], meta: { changes: 1 } };
+    }
+    if (q.startsWith('SELECT r2_key FROM docs_files WHERE workspace_id = ?')) {
+      return {
+        results: tables.get('docs_files').filter(r => r.workspace_id === bindings[0]).map(r => ({ r2_key: r.r2_key })),
+        meta: { changes: 0 },
+      };
+    }
+    if (q.startsWith('SELECT id, r2_key FROM docs_files WHERE workspace_id = ? AND id = ?')) {
+      const hit = tables.get('docs_files').find(r => r.workspace_id === bindings[0] && r.id === bindings[1]);
+      return { results: hit ? [{ id: hit.id, r2_key: hit.r2_key }] : [], meta: { changes: 0 } };
+    }
+    if (q.startsWith('SELECT * FROM docs_files WHERE workspace_id = ? AND id = ?')) {
+      const hit = tables.get('docs_files').find(r => r.workspace_id === bindings[0] && r.id === bindings[1]);
+      return { results: hit ? [{ ...hit }] : [], meta: { changes: 0 } };
+    }
+    if (q.startsWith('SELECT * FROM docs_files WHERE workspace_id = ?')) {
+      let rows = tables.get('docs_files').filter(r => r.workspace_id === bindings[0]);
+      let idx = 1;
+      if (q.includes('folder_id = ?')) { const val = bindings[idx++]; rows = rows.filter(r => r.folder_id === val); }
+      if (q.includes('page_id = ?')) { const val = bindings[idx++]; rows = rows.filter(r => r.page_id === val); }
+      if (q.includes('category = ?')) { const val = bindings[idx++]; rows = rows.filter(r => r.category === val); }
+      if (q.includes('LIKE ?')) {
+        const needle = String(bindings[idx] || '').replace(/%/g, '').toLowerCase();
+        rows = rows.filter(r => `${r.title} ${r.description} ${r.file_name} ${r.tags_json}`.toLowerCase().includes(needle));
+      }
+      return { results: rows.map(r => ({ ...r })), meta: { changes: 0 } };
+    }
+    if (q.startsWith('UPDATE docs_files SET download_count = download_count + 1')) {
+      const row = tables.get('docs_files').find(r => r.workspace_id === bindings[0] && r.id === bindings[1]);
+      if (row) row.download_count += 1;
+      return { results: [], meta: { changes: row ? 1 : 0 } };
+    }
+    if (q.startsWith('UPDATE docs_files SET folder_id = NULL')) {
+      let changes = 0;
+      for (const row of tables.get('docs_files')) {
+        if (row.workspace_id === bindings[0] && row.folder_id === bindings[1]) { row.folder_id = null; changes += 1; }
+      }
+      return { results: [], meta: { changes } };
+    }
+    if (q.startsWith('UPDATE docs_files SET page_id = NULL')) {
+      let changes = 0;
+      for (const row of tables.get('docs_files')) {
+        if (row.workspace_id === bindings[0] && row.page_id === bindings[1]) { row.page_id = null; changes += 1; }
+      }
+      return { results: [], meta: { changes } };
+    }
+    if (q.startsWith('UPDATE docs_files SET folder_id = ?, page_id = ?')) {
+      const row = tables.get('docs_files').find(r => r.workspace_id === bindings[14] && r.id === bindings[15]);
+      if (row) {
+        Object.assign(row, {
+          folder_id: bindings[0], page_id: bindings[1], title: bindings[2], description: bindings[3],
+          category: bindings[4], file_name: bindings[5], mime_type: bindings[6], size_bytes: bindings[7],
+          r2_key: bindings[8], sha256: bindings[9], tags_json: bindings[10], version: bindings[11],
+          uploaded_by: bindings[12], updated_at: bindings[13],
+        });
+      }
+      return { results: [], meta: { changes: row ? 1 : 0 } };
+    }
+    if (q.startsWith('DELETE FROM docs_files WHERE workspace_id = ? AND id = ?')) {
+      const list = tables.get('docs_files');
+      const kept = list.filter(r => !(r.workspace_id === bindings[0] && r.id === bindings[1]));
+      tables.set('docs_files', kept);
+      return { results: [], meta: { changes: list.length - kept.length } };
     }
     if (q.includes('FROM docs_pages WHERE workspace_id = ?') && q.includes('LIKE')) {
       const ws = bindings[0];
@@ -120,9 +235,10 @@ function createMemoryD1() {
   };
 }
 
-function makeEnv(db) {
+function makeEnv(db, r2 = createMemoryR2()) {
   return {
     DB: db,
+    DOCS_FILES: r2,
     ASSETS: { fetch: async () => new Response('docs asset') },
     DOCS_SESSION_SECRET: 'test-docs-secret-0123456789abcdef',
     PORTAL_SERVICE_TOKEN: 'docs-service-token',
@@ -191,4 +307,150 @@ test('Docs separates public vs internal pages and serves cross-SaaS search API',
   assert.ok(wiped.deletedRows >= 2);
   const restored = await restoreWorkspaceSnapshot(env.DB, 'ws_mkt', snap.snapshot);
   assert.equal(restored.restoredCounts.docs_pages, 2);
+});
+
+test('Internal forms & templates library enforces SSO, RBAC, versioning, safe download headers, and R2 cleanup', async () => {
+  const db = createMemoryD1();
+  const r2 = createMemoryR2();
+  const env = makeEnv(db, r2);
+  await setWorkspaceLifecycle(db, 'ws_a', 'resume', 'a');
+  await setWorkspaceLifecycle(db, 'ws_b', 'resume', 'b');
+
+  const editorA = await cookieFor(env, { workspaceId: 'ws_a', workspaceSlug: 'a', workspaceRole: 'owner' });
+  const viewerA = await cookieFor(env, { workspaceId: 'ws_a', workspaceSlug: 'a', workspaceRole: 'viewer' });
+  const editorB = await cookieFor(env, { workspaceId: 'ws_b', workspaceSlug: 'b', workspaceRole: 'owner' });
+
+  // Anonymous access is strictly blocked (401)
+  const anonList = await handleRequest(new Request('https://docs-a.cybersma.org/api/files'), env);
+  assert.equal(anonList.status, 401);
+  const anonDownload = await handleRequest(new Request('https://docs-a.cybersma.org/api/files/f1/download'), env);
+  assert.equal(anonDownload.status, 401);
+
+  // Create a page in ws_a to attach the template to
+  const pageRes = await handleRequest(new Request('https://docs-a.cybersma.org/api/pages', {
+    method: 'POST',
+    headers: { cookie: editorA, 'content-type': 'application/json' },
+    body: JSON.stringify({ title: 'Quy trình cấp laptop', visibility: 'internal', contentMd: '# Onboarding' }),
+  }), env);
+  assert.equal(pageRes.status, 201);
+  const pageData = await pageRes.json();
+
+  // Disallowed extensions (.exe, .html) return 400
+  for (const badName of ['malware.exe', 'evil.html']) {
+    const badForm = new FormData();
+    badForm.append('file', new File(['bad'], badName, { type: 'application/octet-stream' }));
+    const badRes = await handleRequest(new Request('https://docs-a.cybersma.org/api/files', {
+      method: 'POST',
+      headers: { cookie: editorA },
+      body: badForm,
+    }), env);
+    assert.equal(badRes.status, 400);
+  }
+
+  // Editor uploads .docx template linked to page
+  const form1 = new FormData();
+  form1.append('file', new File(['docx-v1-content'], 'don-cap-laptop.docx', {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  }));
+  form1.append('title', 'Đơn đề nghị cấp laptop');
+  form1.append('category', 'form');
+  form1.append('pageId', pageData.id);
+  form1.append('tags', 'hr, laptop');
+  const uploadRes = await handleRequest(new Request('https://docs-a.cybersma.org/api/files', {
+    method: 'POST',
+    headers: { cookie: editorA },
+    body: form1,
+  }), env);
+  assert.equal(uploadRes.status, 201);
+  const { file: fileV1 } = await uploadRes.json();
+  assert.equal(fileV1.version, 1);
+  assert.equal(fileV1.category, 'form');
+  assert.equal(fileV1.pageId, pageData.id);
+  assert.deepEqual(fileV1.tags, ['hr', 'laptop']);
+  assert.equal(r2.objects.size, 1);
+  const v1R2Key = [...r2.objects.keys()][0];
+
+  // Upload a file in ws_b to verify workspace isolation on destroy
+  const formB = new FormData();
+  formB.append('file', new File(['ws-b-file'], 'mau-b.pdf', { type: 'application/pdf' }));
+  const uploadB = await handleRequest(new Request('https://docs-b.cybersma.org/api/files', {
+    method: 'POST',
+    headers: { cookie: editorB },
+    body: formB,
+  }), env);
+  assert.equal(uploadB.status, 201);
+  assert.equal(r2.objects.size, 2);
+
+  // Page GET returns attachments for authenticated user
+  const pageGet = await handleRequest(new Request(`https://docs-a.cybersma.org/api/pages/${pageData.slug}`, {
+    headers: { cookie: editorA },
+  }), env);
+  assert.equal(pageGet.status, 200);
+  const pageBody = await pageGet.json();
+  assert.equal(pageBody.page.attachments.length, 1);
+  assert.equal(pageBody.page.attachments[0].id, fileV1.id);
+
+  // Viewer can list & download, receives 403 on upload/delete
+  const viewerList = await handleRequest(new Request('https://docs-a.cybersma.org/api/files', {
+    headers: { cookie: viewerA },
+  }), env);
+  assert.equal(viewerList.status, 200);
+  assert.equal((await viewerList.json()).files.length, 1);
+
+  const dlRes = await handleRequest(new Request(`https://docs-a.cybersma.org/api/files/${fileV1.id}/download`, {
+    headers: { cookie: viewerA },
+  }), env);
+  assert.equal(dlRes.status, 200);
+  assert.ok(dlRes.headers.get('content-disposition').startsWith('attachment;'));
+  assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.equal(await dlRes.text(), 'docx-v1-content');
+
+  // Verify downloadCount incremented
+  const afterDl = await handleRequest(new Request('https://docs-a.cybersma.org/api/files', {
+    headers: { cookie: viewerA },
+  }), env);
+  assert.equal((await afterDl.json()).files[0].downloadCount, 1);
+
+  // Viewer cannot upload or delete
+  const viewerUploadForm = new FormData();
+  viewerUploadForm.append('file', new File(['x'], 'test.txt', { type: 'text/plain' }));
+  const viewerUpload = await handleRequest(new Request('https://docs-a.cybersma.org/api/files', {
+    method: 'POST',
+    headers: { cookie: viewerA },
+    body: viewerUploadForm,
+  }), env);
+  assert.equal(viewerUpload.status, 403);
+
+  const viewerDel = await handleRequest(new Request(`https://docs-a.cybersma.org/api/files/${fileV1.id}`, {
+    method: 'DELETE',
+    headers: { cookie: viewerA },
+  }), env);
+  assert.equal(viewerDel.status, 403);
+
+  // PUT with replacement file bumps version to 2 and removes old R2 key
+  const form2 = new FormData();
+  form2.append('file', new File(['docx-v2-content'], 'don-cap-laptop-v2.docx', {
+    type: 'application/vnd.openxmlformats-officedocument.wordprocessingml.document',
+  }));
+  form2.append('title', 'Đơn đề nghị cấp laptop (Mới)');
+  const updateRes = await handleRequest(new Request(`https://docs-a.cybersma.org/api/files/${fileV1.id}`, {
+    method: 'PUT',
+    headers: { cookie: editorA },
+    body: form2,
+  }), env);
+  assert.equal(updateRes.status, 200);
+  const { file: fileV2 } = await updateRes.json();
+  assert.equal(fileV2.version, 2);
+  assert.equal(fileV2.title, 'Đơn đề nghị cấp laptop (Mới)');
+  assert.equal(r2.objects.has(v1R2Key), false);
+  assert.equal(r2.objects.size, 2);
+
+  // destroyWorkspaceData deletes only ws_a rows and R2 objects, leaving ws_b intact
+  const destroyed = await destroyWorkspaceData(db, 'ws_a', r2);
+  assert.equal(destroyed.deletedFiles, 1);
+  assert.equal(r2.objects.size, 1);
+  const bFilesRes = await handleRequest(new Request('https://docs-b.cybersma.org/api/files', {
+    headers: { cookie: editorB },
+  }), env);
+  assert.equal((await bFilesRes.json()).files.length, 1);
 });

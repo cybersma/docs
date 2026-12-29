@@ -19,6 +19,16 @@ import {
 } from './lifecycle.js';
 import { sharedDocsUsage } from './usage.js';
 
+const MAX_FILE_BYTES = 20 * 1024 * 1024;
+const ALLOWED_FILE_EXTENSIONS = new Set([
+  '.pdf', '.doc', '.docx', '.xls', '.xlsx', '.ppt', '.pptx',
+  '.odt', '.ods', '.csv', '.txt', '.md', '.rtf', '.zip',
+  '.json', '.yaml', '.yml', '.xml',
+  '.png', '.jpg', '.jpeg', '.webp', '.svg',
+  '.sh', '.ps1', '.bat', '.conf', '.ini',
+]);
+const ALLOWED_FILE_CATEGORIES = new Set(['form', 'template', 'policy', 'script', 'other']);
+
 function json(body, status = 200) {
   return new Response(JSON.stringify(body), {
     status,
@@ -59,6 +69,79 @@ function parseJsonArray(raw) {
   }
 }
 
+function sanitizeFileName(raw) {
+  const base = String(raw || '').split(/[/\\]/).pop() || '';
+  const cleaned = base
+    .replace(/[\u0000-\u001f\u007f"<>:|?*]+/g, '_')
+    .replace(/\s+/g, ' ')
+    .trim()
+    .slice(0, 180);
+  return cleaned || 'file';
+}
+
+function asciiFallbackFileName(name) {
+  const fallback = String(name || 'file')
+    .normalize('NFKD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^\x20-\x7e]+/g, '_')
+    .replace(/["\\\r\n;]+/g, '_')
+    .trim();
+  return fallback || 'file';
+}
+
+function getFileExtension(fileName) {
+  const idx = String(fileName || '').lastIndexOf('.');
+  if (idx <= 0) return '';
+  return String(fileName).slice(idx).toLowerCase();
+}
+
+function normalizeFileCategory(raw) {
+  const cat = String(raw || '').trim().toLowerCase();
+  return ALLOWED_FILE_CATEGORIES.has(cat) ? cat : 'form';
+}
+
+function buildR2Key(workspaceId, fileId, version, safeFileName) {
+  const keySafeName = sanitizeFileName(safeFileName).replace(/\s+/g, '-');
+  return `docs/${workspaceId}/${fileId}/v${version}-${keySafeName}`;
+}
+
+async function sha256HexBytes(buffer) {
+  const digest = await crypto.subtle.digest('SHA-256', buffer);
+  return Array.from(new Uint8Array(digest), b => b.toString(16).padStart(2, '0')).join('');
+}
+
+function parseTagsInput(raw) {
+  if (Array.isArray(raw)) {
+    return raw.map(t => String(t).trim()).filter(Boolean).slice(0, 12);
+  }
+  const str = String(raw || '').trim();
+  if (!str) return [];
+  if (str.startsWith('[')) return parseJsonArray(str).slice(0, 12);
+  return str.split(',').map(t => t.trim()).filter(Boolean).slice(0, 12);
+}
+
+function mapFileRow(row) {
+  return {
+    id: row.id,
+    folderId: row.folder_id || null,
+    pageId: row.page_id || null,
+    title: row.title,
+    description: row.description || '',
+    category: normalizeFileCategory(row.category),
+    fileName: row.file_name,
+    mimeType: row.mime_type || 'application/octet-stream',
+    sizeBytes: Number(row.size_bytes || 0),
+    sha256: row.sha256 || '',
+    tags: parseJsonArray(row.tags_json),
+    version: Number(row.version || 1),
+    downloadCount: Number(row.download_count || 0),
+    uploadedBy: row.uploaded_by || '',
+    createdAt: Number(row.created_at || 0),
+    updatedAt: Number(row.updated_at || 0),
+    downloadUrl: `/api/files/${encodeURIComponent(row.id)}/download`,
+  };
+}
+
 function mapPageSummary(row) {
   return {
     id: row.id,
@@ -76,12 +159,13 @@ function mapPageSummary(row) {
   };
 }
 
-function trackUsage(ctx, env, workspaceId, startMs, readRows = 1, writeRows = 0) {
+function trackUsage(ctx, env, workspaceId, startMs, readRows = 1, writeRows = 0, storageBytes = 0) {
   sharedDocsUsage.record(workspaceId, {
     requests: 1,
     cpuMs: Math.max(1, Date.now() - startMs),
     d1ReadRows: readRows,
     d1WriteRows: writeRows,
+    storageBytes,
   });
   const promise = sharedDocsUsage.maybeFlush(env);
   if (ctx?.waitUntil) ctx.waitUntil(promise);
@@ -134,6 +218,14 @@ async function searchDocs(db, workspaceId, query, { includeInternal = false, lim
       .bind(workspaceId, safeLimit);
   const res = await stmt.all();
   return (res?.results || []).map(mapPageSummary);
+}
+
+async function requireAuthenticated(request, env) {
+  const session = await getSession(request, env);
+  if (!session) return { error: json({ error: 'Chưa đăng nhập CyberSMA SSO.' }, 401) };
+  const lifecycle = await getWorkspaceLifecycle(env.DB, session.workspaceId);
+  if (lifecycle !== 'active') return { error: json({ error: `Docs của workspace đang ${lifecycle}.` }, 503) };
+  return { session };
 }
 
 async function requireEditor(request, env) {
@@ -207,7 +299,7 @@ export async function handleRequest(request, env, ctx) {
         return json(await exportWorkspaceSnapshot(env.DB, workspaceId));
       }
       if (path === '/api/integrations/portal/destroy' && request.method === 'POST') {
-        return json(await destroyWorkspaceData(env.DB, workspaceId));
+        return json(await destroyWorkspaceData(env.DB, workspaceId, env.DOCS_FILES || null));
       }
       if (path === '/api/integrations/portal/restore' && request.method === 'POST') {
         return json(await restoreWorkspaceSnapshot(env.DB, workspaceId, body.snapshot));
@@ -342,9 +434,10 @@ export async function handleRequest(request, env, ctx) {
     const id = decodeURIComponent(folderMatch[1]);
     await env.DB.batch([
       env.DB.prepare('UPDATE docs_pages SET folder_id = NULL WHERE workspace_id = ? AND folder_id = ?').bind(auth.session.workspaceId, id),
+      env.DB.prepare('UPDATE docs_files SET folder_id = NULL WHERE workspace_id = ? AND folder_id = ?').bind(auth.session.workspaceId, id),
       env.DB.prepare('DELETE FROM docs_folders WHERE workspace_id = ? AND id = ?').bind(auth.session.workspaceId, id),
     ]);
-    trackUsage(ctx, env, auth.session.workspaceId, startMs, 2, 2);
+    trackUsage(ctx, env, auth.session.workspaceId, startMs, 2, 3);
     return json({ ok: true, deleted: true });
   }
 
@@ -437,12 +530,20 @@ export async function handleRequest(request, env, ctx) {
         `SELECT * FROM docs_pages WHERE workspace_id = ? AND (id = ? OR slug = ?) ${visClause} LIMIT 1`,
       ).bind(wsCtx.workspaceId, key, key).first();
       if (!row) return json({ error: 'Không tìm thấy tài liệu.' }, 404);
-      trackUsage(ctx, env, wsCtx.workspaceId, startMs, 2, 0);
+      let attachments = [];
+      if (wsCtx.isAuthenticated) {
+        const filesRes = await env.DB.prepare(
+          'SELECT * FROM docs_files WHERE workspace_id = ? AND page_id = ? ORDER BY updated_at DESC LIMIT 50',
+        ).bind(wsCtx.workspaceId, row.id).all();
+        attachments = (filesRes?.results || []).map(mapFileRow);
+      }
+      trackUsage(ctx, env, wsCtx.workspaceId, startMs, 2 + attachments.length, 0);
       return json({
         page: {
           ...mapPageSummary(row),
           contentMd: row.content_md || '',
           createdAt: Number(row.created_at || 0),
+          attachments,
         },
       });
     }
@@ -494,10 +595,314 @@ export async function handleRequest(request, env, ctx) {
       ).bind(auth.session.workspaceId, key, key).first();
       if (!existing) return json({ error: 'Không tìm thấy tài liệu.' }, 404);
       await env.DB.batch([
+        env.DB.prepare('UPDATE docs_files SET page_id = NULL WHERE workspace_id = ? AND page_id = ?').bind(auth.session.workspaceId, existing.id),
         env.DB.prepare('DELETE FROM docs_page_revisions WHERE workspace_id = ? AND page_id = ?').bind(auth.session.workspaceId, existing.id),
         env.DB.prepare('DELETE FROM docs_pages WHERE workspace_id = ? AND id = ?').bind(auth.session.workspaceId, existing.id),
       ]);
-      trackUsage(ctx, env, auth.session.workspaceId, startMs, 2, 2);
+      trackUsage(ctx, env, auth.session.workspaceId, startMs, 2, 3);
+      return json({ ok: true, deleted: true });
+    }
+  }
+
+  // --- Internal Forms & Template Files (SSO required, strictly internal) ---
+  if (path === '/api/files' && request.method === 'GET') {
+    const auth = await requireAuthenticated(request, env);
+    if (auth.error) return auth.error;
+    const q = String(url.searchParams.get('q') || '').trim().toLowerCase();
+    const folderId = String(url.searchParams.get('folderId') || '').trim();
+    const pageId = String(url.searchParams.get('pageId') || '').trim();
+    const categoryRaw = String(url.searchParams.get('category') || '').trim().toLowerCase();
+    const clauses = ['workspace_id = ?'];
+    const binds = [auth.session.workspaceId];
+    if (folderId) {
+      clauses.push('folder_id = ?');
+      binds.push(folderId);
+    }
+    if (pageId) {
+      clauses.push('page_id = ?');
+      binds.push(pageId);
+    }
+    if (categoryRaw && ALLOWED_FILE_CATEGORIES.has(categoryRaw)) {
+      clauses.push('category = ?');
+      binds.push(categoryRaw);
+    }
+    if (q) {
+      clauses.push('(lower(title) LIKE ? OR lower(description) LIKE ? OR lower(file_name) LIKE ? OR lower(tags_json) LIKE ?)');
+      const like = `%${q}%`;
+      binds.push(like, like, like, like);
+    }
+    const res = await env.DB.prepare(
+      `SELECT * FROM docs_files WHERE ${clauses.join(' AND ')} ORDER BY updated_at DESC LIMIT 200`,
+    ).bind(...binds).all();
+    const files = (res?.results || []).map(mapFileRow);
+    trackUsage(ctx, env, auth.session.workspaceId, startMs, Math.max(1, files.length), 0);
+    return json({ files });
+  }
+
+  if (path === '/api/files' && request.method === 'POST') {
+    const auth = await requireEditor(request, env);
+    if (auth.error) return auth.error;
+    if (!env.DOCS_FILES) {
+      return json({ error: 'Kho lưu trữ file (R2 DOCS_FILES) chưa được cấu hình.' }, 503);
+    }
+    let form;
+    try {
+      form = await request.formData();
+    } catch {
+      return json({ error: 'Dữ liệu upload không hợp lệ (cần multipart/form-data).' }, 400);
+    }
+    const uploaded = form.get('file');
+    if (!uploaded || typeof uploaded === 'string' || typeof uploaded.arrayBuffer !== 'function') {
+      return json({ error: 'Vui lòng chọn file mẫu để tải lên.' }, 400);
+    }
+    const safeName = sanitizeFileName(uploaded.name);
+    const ext = getFileExtension(safeName);
+    if (!ALLOWED_FILE_EXTENSIONS.has(ext)) {
+      return json({ error: `Định dạng file "${ext || '(không có đuôi)'}" không được hỗ trợ.` }, 400);
+    }
+    const bytes = await uploaded.arrayBuffer();
+    if (bytes.byteLength <= 0) {
+      return json({ error: 'File tải lên đang rỗng.' }, 400);
+    }
+    if (bytes.byteLength > MAX_FILE_BYTES) {
+      return json({ error: 'File vượt quá giới hạn dung lượng 20 MB.' }, 400);
+    }
+
+    const id = crypto.randomUUID();
+    const defaultTitle = safeName.replace(/\.[^.]+$/, '') || safeName;
+    const title = String(form.get('title') || defaultTitle).trim().slice(0, 200) || defaultTitle;
+    const description = String(form.get('description') || '').trim().slice(0, 500);
+    const category = normalizeFileCategory(form.get('category'));
+    const folderId = String(form.get('folderId') || '').trim() || null;
+    const pageId = String(form.get('pageId') || '').trim() || null;
+    const tags = parseTagsInput(form.get('tags'));
+    const mimeType = String(uploaded.type || 'application/octet-stream').trim().slice(0, 120) || 'application/octet-stream';
+    const sha256 = await sha256HexBytes(bytes);
+    const r2Key = buildR2Key(auth.session.workspaceId, id, 1, safeName);
+    const nowSec = Math.floor(Date.now() / 1000);
+    const uploadedBy = auth.session.name || auth.session.email || '';
+
+    await env.DOCS_FILES.put(r2Key, bytes, {
+      httpMetadata: { contentType: mimeType },
+      customMetadata: {
+        workspaceId: auth.session.workspaceId,
+        fileId: id,
+        version: '1',
+      },
+    });
+
+    await env.DB.prepare(`INSERT INTO docs_files
+      (workspace_id, id, folder_id, page_id, title, description, category, file_name, mime_type, size_bytes, r2_key, sha256, tags_json, version, download_count, uploaded_by, created_at, updated_at)
+      VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, 1, 0, ?, ?, ?)`)
+      .bind(
+        auth.session.workspaceId, id, folderId, pageId, title, description, category,
+        safeName, mimeType, bytes.byteLength, r2Key, sha256, JSON.stringify(tags),
+        uploadedBy, nowSec, nowSec,
+      )
+      .run();
+
+    const row = {
+      id,
+      folder_id: folderId,
+      page_id: pageId,
+      title,
+      description,
+      category,
+      file_name: safeName,
+      mime_type: mimeType,
+      size_bytes: bytes.byteLength,
+      sha256,
+      tags_json: JSON.stringify(tags),
+      version: 1,
+      download_count: 0,
+      uploaded_by: uploadedBy,
+      created_at: nowSec,
+      updated_at: nowSec,
+    };
+    trackUsage(ctx, env, auth.session.workspaceId, startMs, 1, 1, bytes.byteLength);
+    return json({ ok: true, file: mapFileRow(row) }, 201);
+  }
+
+  const fileDownloadMatch = /^\/api\/files\/([^/]+)\/download$/.exec(path);
+  if (fileDownloadMatch && request.method === 'GET') {
+    const auth = await requireAuthenticated(request, env);
+    if (auth.error) return auth.error;
+    if (!env.DOCS_FILES) {
+      return json({ error: 'Kho lưu trữ file (R2 DOCS_FILES) chưa được cấu hình.' }, 503);
+    }
+    const id = decodeURIComponent(fileDownloadMatch[1]);
+    const row = await env.DB.prepare(
+      'SELECT * FROM docs_files WHERE workspace_id = ? AND id = ? LIMIT 1',
+    ).bind(auth.session.workspaceId, id).first();
+    if (!row) return json({ error: 'Không tìm thấy file mẫu.' }, 404);
+    const obj = await env.DOCS_FILES.get(row.r2_key);
+    if (!obj) return json({ error: 'Nội dung file không còn tồn tại trong kho lưu trữ.' }, 404);
+    await env.DB.prepare(
+      'UPDATE docs_files SET download_count = download_count + 1 WHERE workspace_id = ? AND id = ?',
+    ).bind(auth.session.workspaceId, id).run();
+    trackUsage(ctx, env, auth.session.workspaceId, startMs, 1, 1);
+    const asciiName = asciiFallbackFileName(row.file_name);
+    const encodedName = encodeURIComponent(row.file_name);
+    return new Response(obj.body, {
+      status: 200,
+      headers: {
+        'content-type': row.mime_type || 'application/octet-stream',
+        'content-disposition': `attachment; filename="${asciiName}"; filename*=UTF-8''${encodedName}`,
+        'x-content-type-options': 'nosniff',
+        'cache-control': 'private, no-store',
+      },
+    });
+  }
+
+  const fileMatch = /^\/api\/files\/([^/]+)$/.exec(path);
+  if (fileMatch) {
+    const id = decodeURIComponent(fileMatch[1]);
+    if (request.method === 'PUT') {
+      const auth = await requireEditor(request, env);
+      if (auth.error) return auth.error;
+      const existing = await env.DB.prepare(
+        'SELECT * FROM docs_files WHERE workspace_id = ? AND id = ? LIMIT 1',
+      ).bind(auth.session.workspaceId, id).first();
+      if (!existing) return json({ error: 'Không tìm thấy file mẫu.' }, 404);
+
+      const contentType = String(request.headers.get('content-type') || '').toLowerCase();
+      let title = existing.title;
+      let description = existing.description || '';
+      let category = normalizeFileCategory(existing.category);
+      let folderId = existing.folder_id || null;
+      let pageId = existing.page_id || null;
+      let tags = parseJsonArray(existing.tags_json);
+      let fileName = existing.file_name;
+      let mimeType = existing.mime_type || 'application/octet-stream';
+      let sizeBytes = Number(existing.size_bytes || 0);
+      let r2Key = existing.r2_key;
+      let sha256 = existing.sha256 || '';
+      let version = Number(existing.version || 1);
+      let uploadedBy = existing.uploaded_by || '';
+      let addedStorageBytes = 0;
+
+      if (contentType.includes('multipart/form-data')) {
+        let form;
+        try {
+          form = await request.formData();
+        } catch {
+          return json({ error: 'Dữ liệu cập nhật không hợp lệ.' }, 400);
+        }
+        if (form.has('title')) title = String(form.get('title') || '').trim().slice(0, 200) || existing.title;
+        if (form.has('description')) description = String(form.get('description') || '').trim().slice(0, 500);
+        if (form.has('category')) category = normalizeFileCategory(form.get('category'));
+        if (form.has('folderId')) folderId = String(form.get('folderId') || '').trim() || null;
+        if (form.has('pageId')) pageId = String(form.get('pageId') || '').trim() || null;
+        if (form.has('tags')) tags = parseTagsInput(form.get('tags'));
+
+        const replacement = form.get('file');
+        if (replacement && typeof replacement !== 'string' && typeof replacement.arrayBuffer === 'function' && replacement.size > 0) {
+          if (!env.DOCS_FILES) {
+            return json({ error: 'Kho lưu trữ file (R2 DOCS_FILES) chưa được cấu hình.' }, 503);
+          }
+          const safeName = sanitizeFileName(replacement.name);
+          const ext = getFileExtension(safeName);
+          if (!ALLOWED_FILE_EXTENSIONS.has(ext)) {
+            return json({ error: `Định dạng file "${ext || '(không có đuôi)'}" không được hỗ trợ.` }, 400);
+          }
+          const bytes = await replacement.arrayBuffer();
+          if (bytes.byteLength <= 0) return json({ error: 'File tải lên đang rỗng.' }, 400);
+          if (bytes.byteLength > MAX_FILE_BYTES) return json({ error: 'File vượt quá giới hạn dung lượng 20 MB.' }, 400);
+
+          const nextVersion = version + 1;
+          const nextR2Key = buildR2Key(auth.session.workspaceId, existing.id, nextVersion, safeName);
+          const nextMime = String(replacement.type || 'application/octet-stream').trim().slice(0, 120) || 'application/octet-stream';
+          const nextSha = await sha256HexBytes(bytes);
+
+          await env.DOCS_FILES.put(nextR2Key, bytes, {
+            httpMetadata: { contentType: nextMime },
+            customMetadata: {
+              workspaceId: auth.session.workspaceId,
+              fileId: existing.id,
+              version: String(nextVersion),
+            },
+          });
+
+          const oldR2Key = existing.r2_key;
+          if (oldR2Key && oldR2Key !== nextR2Key) {
+            try {
+              await env.DOCS_FILES.delete(oldR2Key);
+            } catch {
+              // Best-effort cleanup of replaced object.
+            }
+          }
+
+          fileName = safeName;
+          mimeType = nextMime;
+          addedStorageBytes = Math.max(0, bytes.byteLength - sizeBytes);
+          sizeBytes = bytes.byteLength;
+          r2Key = nextR2Key;
+          sha256 = nextSha;
+          version = nextVersion;
+          uploadedBy = auth.session.name || auth.session.email || uploadedBy;
+        }
+      } else {
+        const body = await readJson(request);
+        if (body.title !== undefined) title = String(body.title || '').trim().slice(0, 200) || existing.title;
+        if (body.description !== undefined) description = String(body.description || '').trim().slice(0, 500);
+        if (body.category !== undefined) category = normalizeFileCategory(body.category);
+        if (body.folderId !== undefined) folderId = String(body.folderId || '').trim() || null;
+        if (body.pageId !== undefined) pageId = String(body.pageId || '').trim() || null;
+        if (body.tags !== undefined) tags = parseTagsInput(body.tags);
+      }
+
+      const nowSec = Math.floor(Date.now() / 1000);
+      await env.DB.prepare(`UPDATE docs_files SET
+        folder_id = ?, page_id = ?, title = ?, description = ?, category = ?,
+        file_name = ?, mime_type = ?, size_bytes = ?, r2_key = ?, sha256 = ?,
+        tags_json = ?, version = ?, uploaded_by = ?, updated_at = ?
+        WHERE workspace_id = ? AND id = ?`)
+        .bind(
+          folderId, pageId, title, description, category,
+          fileName, mimeType, sizeBytes, r2Key, sha256,
+          JSON.stringify(tags), version, uploadedBy, nowSec,
+          auth.session.workspaceId, existing.id,
+        )
+        .run();
+
+      const updatedRow = {
+        ...existing,
+        folder_id: folderId,
+        page_id: pageId,
+        title,
+        description,
+        category,
+        file_name: fileName,
+        mime_type: mimeType,
+        size_bytes: sizeBytes,
+        r2_key: r2Key,
+        sha256,
+        tags_json: JSON.stringify(tags),
+        version,
+        uploaded_by: uploadedBy,
+        updated_at: nowSec,
+      };
+      trackUsage(ctx, env, auth.session.workspaceId, startMs, 1, 1, addedStorageBytes);
+      return json({ ok: true, file: mapFileRow(updatedRow) });
+    }
+
+    if (request.method === 'DELETE') {
+      const auth = await requireEditor(request, env);
+      if (auth.error) return auth.error;
+      const existing = await env.DB.prepare(
+        'SELECT id, r2_key FROM docs_files WHERE workspace_id = ? AND id = ? LIMIT 1',
+      ).bind(auth.session.workspaceId, id).first();
+      if (!existing) return json({ error: 'Không tìm thấy file mẫu.' }, 404);
+      await env.DB.prepare('DELETE FROM docs_files WHERE workspace_id = ? AND id = ?')
+        .bind(auth.session.workspaceId, existing.id).run();
+      if (env.DOCS_FILES && existing.r2_key) {
+        try {
+          await env.DOCS_FILES.delete(existing.r2_key);
+        } catch {
+          // Best-effort R2 deletion.
+        }
+      }
+      trackUsage(ctx, env, auth.session.workspaceId, startMs, 1, 1);
       return json({ ok: true, deleted: true });
     }
   }

@@ -1,4 +1,19 @@
-const state = { me: null, folders: [], pages: [], currentPage: null, editingId: null };
+const state = { me: null, folders: [], pages: [], files: [], currentPage: null, editingId: null, editingFileId: null, activePanel: 'empty' };
+
+const CATEGORY_LABELS = {
+  form: 'Biểu mẫu',
+  template: 'File mẫu',
+  policy: 'Quy định',
+  script: 'Script / Config',
+  other: 'Khác',
+};
+
+function formatBytes(bytes) {
+  const n = Number(bytes || 0);
+  if (n < 1024) return `${n} B`;
+  if (n < 1024 * 1024) return `${(n / 1024).toFixed(1)} KB`;
+  return `${(n / (1024 * 1024)).toFixed(2)} MB`;
+}
 
 function el(tag, className, text) {
   const node = document.createElement(tag);
@@ -17,10 +32,12 @@ function toast(message) {
 }
 
 async function api(path, options = {}) {
+  const isFormData = typeof FormData !== 'undefined' && options.body instanceof FormData;
+  const headers = options.headers || (options.body && !isFormData ? { 'content-type': 'application/json' } : undefined);
   const res = await fetch(path, {
     credentials: 'same-origin',
-    headers: options.body ? { 'content-type': 'application/json' } : undefined,
     ...options,
+    headers,
   });
   const body = await res.json().catch(() => ({}));
   if (!res.ok) throw new Error(body.error || `HTTP ${res.status}`);
@@ -117,10 +134,14 @@ function renderMarkdown(container, markdown) {
 }
 
 function showPanel(name) {
+  state.activePanel = name;
   document.getElementById('empty-state').hidden = name !== 'empty';
   document.getElementById('page-view').hidden = name !== 'page';
+  document.getElementById('files-view').hidden = name !== 'files';
   document.getElementById('editor-view').hidden = name !== 'editor';
   document.getElementById('history-panel').hidden = name !== 'history';
+  const filesBtn = document.getElementById('files-nav-btn');
+  if (filesBtn) filesBtn.classList.toggle('is-active', name === 'files');
 }
 
 function renderTree(filterPages = null) {
@@ -190,6 +211,168 @@ function renderTree(filterPages = null) {
   const select = document.getElementById('folder-select');
   select.replaceChildren(new Option('Không thuộc thư mục', ''));
   for (const folder of state.folders) select.append(new Option(folder.name, folder.id));
+
+  // Update folder & page selects in file upload dialog
+  const fileFolderSelect = document.getElementById('file-folder-select');
+  if (fileFolderSelect) {
+    fileFolderSelect.replaceChildren(new Option('Không thuộc thư mục', ''));
+    for (const folder of state.folders) fileFolderSelect.append(new Option(folder.name, folder.id));
+  }
+  const filePageSelect = document.getElementById('file-page-select');
+  if (filePageSelect) {
+    filePageSelect.replaceChildren(new Option('Không đính kèm SOP', ''));
+    for (const page of state.pages) filePageSelect.append(new Option(page.title, page.id));
+  }
+}
+
+function createFileRow(file, { showPageLink = true } = {}) {
+  const row = el('div', 'file-row');
+  const main = el('div', 'file-row-main');
+  const titleLine = el('div', 'file-title-line');
+  titleLine.append(
+    el('strong', '', file.title),
+    el('span', `badge cat-${file.category || 'other'}`, CATEGORY_LABELS[file.category] || 'Khác'),
+    el('span', 'badge', `v${file.version || 1}`),
+  );
+  main.append(titleLine);
+
+  if (file.description) {
+    main.append(el('div', 'muted', file.description));
+  }
+
+  const meta = el('div', 'file-meta');
+  meta.append(
+    el('code', '', file.fileName),
+    document.createTextNode(`· ${formatBytes(file.sizeBytes)} · ${file.downloadCount || 0} lượt tải`),
+  );
+  if (file.updatedAt) {
+    meta.append(document.createTextNode(`· ${formatDate(file.updatedAt)}`));
+  }
+  if (showPageLink && file.pageId) {
+    const linkedPage = state.pages.find(p => p.id === file.pageId);
+    if (linkedPage) {
+      meta.append(document.createTextNode('· SOP:'));
+      const linkBtn = el('button', 'file-link-btn', linkedPage.title);
+      linkBtn.type = 'button';
+      linkBtn.addEventListener('click', () => openPage(linkedPage.slug));
+      meta.append(linkBtn);
+    }
+  }
+  main.append(meta);
+
+  if ((file.tags || []).length) {
+    const tagsBar = el('div', 'badges');
+    file.tags.forEach(tag => tagsBar.append(el('span', 'badge', `#${tag}`)));
+    main.append(tagsBar);
+  }
+
+  const actions = el('div', 'row-actions');
+  const dl = el('a', 'btn-primary btn-sm', 'Tải xuống');
+  dl.href = file.downloadUrl || `/api/files/${encodeURIComponent(file.id)}/download`;
+  dl.setAttribute('download', file.fileName || '');
+  dl.addEventListener('click', () => {
+    setTimeout(() => {
+      if (state.activePanel === 'files') loadFiles();
+      else if (state.activePanel === 'page' && state.currentPage) openPage(state.currentPage.slug);
+    }, 800);
+  });
+  actions.append(dl);
+
+  if (state.me?.canEdit) {
+    const editBtn = el('button', 'btn-ghost btn-sm', 'Cập nhật');
+    editBtn.type = 'button';
+    editBtn.addEventListener('click', () => openFileDialog({ file }));
+    const delBtn = el('button', 'btn-danger btn-sm', 'Xóa');
+    delBtn.type = 'button';
+    delBtn.addEventListener('click', async () => {
+      if (!window.confirm(`Xóa file mẫu "${file.title}"?`)) return;
+      try {
+        await api(`/api/files/${encodeURIComponent(file.id)}`, { method: 'DELETE' });
+        toast('Đã xóa file mẫu.');
+        await loadFiles();
+        if (state.activePanel === 'page' && state.currentPage) await openPage(state.currentPage.slug);
+      } catch (err) {
+        toast(err.message);
+      }
+    });
+    actions.append(editBtn, delBtn);
+  }
+
+  row.append(main, actions);
+  return row;
+}
+
+function renderPageAttachments(attachments = []) {
+  const section = document.getElementById('page-attachments');
+  const list = document.getElementById('page-attachments-list');
+  const attachBtn = document.getElementById('attach-file-btn');
+  if (!section || !list) return;
+  if (!state.me?.authenticated) {
+    section.hidden = true;
+    return;
+  }
+  const canEdit = Boolean(state.me?.canEdit);
+  if (attachBtn) attachBtn.hidden = !canEdit;
+  if (!attachments.length && !canEdit) {
+    section.hidden = true;
+    return;
+  }
+  section.hidden = false;
+  if (!attachments.length) {
+    list.replaceChildren(el('p', 'muted', 'Chưa có biểu mẫu hoặc file mẫu nào đính kèm trang này.'));
+    return;
+  }
+  list.replaceChildren(...attachments.map(file => createFileRow(file, { showPageLink: false })));
+}
+
+function renderFilesList() {
+  const list = document.getElementById('files-list');
+  if (!list) return;
+  if (!state.files.length) {
+    list.replaceChildren(el('p', 'muted', state.me?.canEdit ? 'Chưa có biểu mẫu/file mẫu phù hợp. Bấm "+ Tải file mẫu lên" để thêm.' : 'Chưa có biểu mẫu/file mẫu phù hợp.'));
+    return;
+  }
+  list.replaceChildren(...state.files.map(file => createFileRow(file, { showPageLink: true })));
+}
+
+async function loadFiles() {
+  if (!state.me?.authenticated) return;
+  const q = (document.getElementById('files-search-input')?.value || '').trim();
+  const category = document.getElementById('files-category-filter')?.value || '';
+  const params = new URLSearchParams();
+  if (q) params.set('q', q);
+  if (category) params.set('category', category);
+  try {
+    const queryStr = params.toString();
+    const { files } = await api(`/api/files${queryStr ? `?${queryStr}` : ''}`);
+    state.files = files || [];
+    if (!q && !category) {
+      const badge = document.getElementById('files-count-badge');
+      if (badge) badge.textContent = String(state.files.length);
+    }
+    renderFilesList();
+  } catch (err) {
+    toast(err.message);
+  }
+}
+
+function openFileDialog({ file = null, pageId = null } = {}) {
+  state.editingFileId = file?.id || null;
+  const form = document.getElementById('file-form');
+  form.reset();
+  document.getElementById('file-dialog-heading').textContent = file ? `Cập nhật: ${file.title}` : 'Tải file mẫu lên';
+  document.getElementById('file-dialog-hint').textContent = file
+    ? 'Để trống ô chọn file nếu chỉ sửa thông tin. Chọn file mới sẽ tăng phiên bản lên v' + (Number(file.version || 1) + 1) + '.'
+    : 'Tối đa 20 MB. Hỗ trợ PDF, Office, CSV, TXT, MD, ZIP, YAML, JSON, script (.sh, .ps1, .bat), ảnh...';
+  document.getElementById('submit-file-btn').textContent = file ? 'Lưu thay đổi' : 'Tải lên';
+  form.title.value = file?.title || '';
+  form.description.value = file?.description || '';
+  form.category.value = file?.category || 'form';
+  form.folderId.value = file?.folderId || '';
+  form.pageId.value = file?.pageId || pageId || '';
+  form.tags.value = (file?.tags || []).join(', ');
+  document.getElementById('file-input').required = !file;
+  document.getElementById('file-dialog').showModal();
 }
 
 async function loadTree() {
@@ -230,6 +413,7 @@ async function openPage(slugOrId) {
     }
 
     renderMarkdown(document.getElementById('page-body'), page.contentMd);
+    renderPageAttachments(page.attachments || []);
     document.getElementById('page-actions').hidden = !state.me?.canEdit;
     showPanel('page');
     renderTree();
@@ -245,7 +429,7 @@ function openEditor(page = null) {
   form.title.value = page?.title || '';
   form.summary.value = page?.summary || '';
   form.folderId.value = page?.folderId || '';
-  form.visibility.value = page?.visibility || 'public';
+  form.visibility.value = page?.visibility || 'internal';
   form.status.value = page?.status || 'published';
   form.tags.value = (page?.tags || []).join(', ');
   form.assetRefs.value = (page?.assetRefs || []).join(', ');
@@ -347,6 +531,54 @@ function bindEvents() {
       toast(err.message);
     }
   });
+  document.getElementById('files-nav-btn').addEventListener('click', async () => {
+    window.history.replaceState(null, '', '#files');
+    showPanel('files');
+    await loadFiles();
+  });
+  let filesSearchTimer;
+  document.getElementById('files-search-input').addEventListener('input', () => {
+    clearTimeout(filesSearchTimer);
+    filesSearchTimer = setTimeout(loadFiles, 200);
+  });
+  document.getElementById('files-category-filter').addEventListener('change', loadFiles);
+  document.getElementById('upload-file-btn').addEventListener('click', () => openFileDialog({}));
+  document.getElementById('attach-file-btn').addEventListener('click', () => openFileDialog({ pageId: state.currentPage?.id || null }));
+  document.getElementById('cancel-file-btn').addEventListener('click', () => document.getElementById('file-dialog').close());
+  document.getElementById('file-form').addEventListener('submit', async event => {
+    event.preventDefault();
+    const form = event.currentTarget;
+    const fileInput = document.getElementById('file-input');
+    const selectedFile = fileInput.files?.[0] || null;
+    if (!state.editingFileId && !selectedFile) {
+      toast('Vui lòng chọn file mẫu để tải lên.');
+      return;
+    }
+    const fd = new FormData();
+    if (selectedFile) fd.append('file', selectedFile);
+    fd.append('title', form.title.value.trim());
+    fd.append('description', form.description.value.trim());
+    fd.append('category', form.category.value);
+    fd.append('folderId', form.folderId.value);
+    fd.append('pageId', form.pageId.value);
+    fd.append('tags', form.tags.value.trim());
+
+    try {
+      if (state.editingFileId) {
+        await api(`/api/files/${encodeURIComponent(state.editingFileId)}`, { method: 'PUT', body: fd });
+        toast('Đã cập nhật file mẫu.');
+      } else {
+        await api('/api/files', { method: 'POST', body: fd });
+        toast('Đã tải file mẫu lên.');
+      }
+      document.getElementById('file-dialog').close();
+      form.reset();
+      await loadFiles();
+      if (state.activePanel === 'page' && state.currentPage) await openPage(state.currentPage.slug);
+    } catch (err) {
+      toast(err.message);
+    }
+  });
   document.getElementById('logout-btn').addEventListener('click', async () => {
     await fetch('/api/auth/logout', { method: 'POST', credentials: 'same-origin' });
     window.location.reload();
@@ -366,8 +598,16 @@ function bindEvents() {
     document.getElementById('user-name').textContent = state.me.name || state.me.email;
     document.getElementById('user-role').textContent = state.me.role;
     document.getElementById('editor-actions').hidden = !state.me.canEdit;
+    document.getElementById('files-nav-btn').hidden = false;
+    document.getElementById('upload-file-btn').hidden = !state.me.canEdit;
   }
   await loadTree();
-  const hashMatch = /#page=([^&]+)/.exec(window.location.hash || '');
-  if (hashMatch) await openPage(decodeURIComponent(hashMatch[1]));
+  if (state.me?.authenticated) await loadFiles();
+  const hash = window.location.hash || '';
+  if (hash === '#files' && state.me?.authenticated) {
+    showPanel('files');
+  } else {
+    const hashMatch = /#page=([^&]+)/.exec(hash);
+    if (hashMatch) await openPage(decodeURIComponent(hashMatch[1]));
+  }
 })();

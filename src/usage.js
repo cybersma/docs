@@ -11,11 +11,12 @@ class DocsUsageBuffer {
 
   record(workspaceId, delta = {}) {
     if (!workspaceId || workspaceId === 'legacy') return;
-    const prev = this.pending.get(workspaceId) || { requests: 0, cpuMs: 0, d1ReadRows: 0, d1WriteRows: 0 };
+    const prev = this.pending.get(workspaceId) || { requests: 0, cpuMs: 0, d1ReadRows: 0, d1WriteRows: 0, storageBytes: 0 };
     prev.requests += Number(delta.requests || 0);
     prev.cpuMs += Number(delta.cpuMs || 0);
     prev.d1ReadRows += Number(delta.d1ReadRows || 0);
     prev.d1WriteRows += Number(delta.d1WriteRows || 0);
+    prev.storageBytes += Number(delta.storageBytes || 0);
     this.pending.set(workspaceId, prev);
   }
 
@@ -80,7 +81,7 @@ class DocsUsageBuffer {
             cpuMs: delta.cpuMs,
             d1ReadRows: delta.d1ReadRows,
             d1WriteRows: delta.d1WriteRows,
-            storageBytes: 0,
+            storageBytes: delta.storageBytes || 0,
           }),
         });
         if (res.status === 429) {

@@ -4,7 +4,7 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CyberSMA Docs — IT Wiki, SOP &amp; Runbook</title>
-  <link rel="stylesheet" href="app.css?v=2">
+  <link rel="stylesheet" href="app.css?v=3">
 </head>
 <body>
   <div class="docs-shell">
@@ -26,6 +26,11 @@
         <button type="button" class="btn-ghost btn-sm" id="new-folder-btn">+ Thư mục</button>
       </div>
 
+      <button type="button" class="nav-special-btn" id="files-nav-btn" hidden>
+        <span>Biểu mẫu &amp; File mẫu</span>
+        <span class="badge internal" id="files-count-badge">0</span>
+      </button>
+
       <nav class="tree" id="docs-tree" aria-label="Cây tài liệu"></nav>
 
       <div class="sidebar-footer">
@@ -46,7 +51,7 @@
     <main class="content">
       <div id="empty-state" class="empty-card">
         <h1>IT Wiki, SOP &amp; Runbook</h1>
-        <p class="muted">Chọn một tài liệu ở cột trái, tìm kiếm nhanh theo từ khóa hoặc mã thiết bị IT Asset.</p>
+        <p class="muted">Kênh tri thức nội bộ IT: tra cứu SOP, runbook, tham chiếu thiết bị và tải biểu mẫu/file mẫu mới nhất (yêu cầu đăng nhập SSO).</p>
         <div id="public-highlights" class="card-grid"></div>
       </div>
 
@@ -66,7 +71,41 @@
         </header>
         <div id="page-refs" class="refs-bar" hidden></div>
         <div id="page-body" class="markdown-body"></div>
+        <section id="page-attachments" class="attachments-panel" hidden>
+          <div class="attachments-head">
+            <h3>Biểu mẫu &amp; File mẫu đính kèm</h3>
+            <button type="button" class="btn-ghost btn-sm" id="attach-file-btn" hidden>+ Đính kèm file mẫu</button>
+          </div>
+          <div id="page-attachments-list" class="list-stack"></div>
+        </section>
       </article>
+
+      <section id="files-view" class="page-card" hidden>
+        <div class="page-head">
+          <div>
+            <div class="badges">
+              <span class="badge internal">Nội bộ · Yêu cầu SSO</span>
+            </div>
+            <h1>Kho Biểu mẫu &amp; File mẫu (Nội bộ)</h1>
+            <p class="subtitle">Chỉ nhân sự đã đăng nhập CyberSMA SSO mới được xem và tải về.</p>
+          </div>
+          <div class="row-actions">
+            <button type="button" class="btn-primary" id="upload-file-btn" hidden>+ Tải file mẫu lên</button>
+          </div>
+        </div>
+        <div class="files-toolbar">
+          <input id="files-search-input" type="search" placeholder="Tìm tên file, tiêu đề, tag..." autocomplete="off">
+          <select id="files-category-filter">
+            <option value="">Tất cả loại file</option>
+            <option value="form">Biểu mẫu</option>
+            <option value="template">File mẫu</option>
+            <option value="policy">Quy định</option>
+            <option value="script">Script / Config</option>
+            <option value="other">Khác</option>
+          </select>
+        </div>
+        <div id="files-list" class="list-stack"></div>
+      </section>
 
       <section id="editor-view" class="page-card" hidden>
         <div class="page-head">
@@ -82,8 +121,8 @@
           <div class="form-row">
             <select name="folderId" id="folder-select"><option value="">Không thuộc thư mục</option></select>
             <select name="visibility">
-              <option value="public">Công khai (nhân viên &amp; Desk gợi ý)</option>
-              <option value="internal">Nội bộ IT (Runbook / Admin)</option>
+              <option value="internal" selected>Nội bộ (mặc định — yêu cầu đăng nhập)</option>
+              <option value="public">Công khai Help Center (Desk gợi ý)</option>
             </select>
             <select name="status">
               <option value="published">Published</option>
@@ -113,8 +152,8 @@
       <h2>Tạo thư mục mới</h2>
       <input name="name" placeholder="Tên thư mục (vd: Runbook Sự cố, Hướng dẫn nhân viên)" required maxlength="100">
       <select name="visibility">
+        <option value="internal" selected>Nội bộ (mặc định)</option>
         <option value="public">Công khai</option>
-        <option value="internal">Nội bộ IT</option>
       </select>
       <div class="row-actions">
         <button type="button" class="btn-ghost" id="cancel-folder-btn">Hủy</button>
@@ -123,7 +162,37 @@
     </form>
   </dialog>
 
+  <dialog id="file-dialog" class="modal modal-wide">
+    <form id="file-form" method="dialog" class="editor-form">
+      <h2 id="file-dialog-heading">Tải file mẫu lên</h2>
+      <small class="muted" id="file-dialog-hint">Tối đa 20 MB. Hỗ trợ PDF, Office, CSV, TXT, MD, ZIP, YAML, JSON, script (.sh, .ps1, .bat), ảnh...</small>
+      <input name="file" id="file-input" type="file" accept=".pdf,.doc,.docx,.xls,.xlsx,.ppt,.pptx,.odt,.ods,.csv,.txt,.md,.rtf,.zip,.json,.yaml,.yml,.xml,.png,.jpg,.jpeg,.webp,.svg,.sh,.ps1,.bat,.conf,.ini">
+      <input name="title" placeholder="Tiêu đề hiển thị (vd: Đơn đề nghị cấp laptop)" maxlength="200">
+      <textarea name="description" rows="2" placeholder="Mô tả ngắn hướng dẫn sử dụng biểu mẫu..." maxlength="500"></textarea>
+      <div class="form-row">
+        <select name="category">
+          <option value="form">Biểu mẫu</option>
+          <option value="template">File mẫu</option>
+          <option value="policy">Quy định</option>
+          <option value="script">Script / Config</option>
+          <option value="other">Khác</option>
+        </select>
+        <select name="folderId" id="file-folder-select">
+          <option value="">Không thuộc thư mục</option>
+        </select>
+        <select name="pageId" id="file-page-select">
+          <option value="">Không đính kèm SOP</option>
+        </select>
+      </div>
+      <input name="tags" placeholder="Tags (phân cách bằng dấu phẩy: hr, laptop, onboarding)">
+      <div class="row-actions">
+        <button type="button" class="btn-ghost" id="cancel-file-btn">Hủy</button>
+        <button type="submit" class="btn-primary" id="submit-file-btn">Tải lên</button>
+      </div>
+    </form>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=1" defer></script>
+  <script src="app.js?v=2" defer></script>
 </body>
 </html>
