@@ -6,7 +6,7 @@ const DEMO_FOLDERS = [
   { id: 'folder-emp', name: 'Hướng dẫn nhân viên', slug: 'huong-dan-nhan-vien', parentId: null, visibility: 'public', sortOrder: 1 },
   { id: 'folder-sop', name: 'SOP Vận hành IT', slug: 'sop-van-hanh-it', parentId: null, visibility: 'internal', sortOrder: 2 },
   { id: 'folder-runbook', name: 'Runbook Sự cố', slug: 'runbook-su-co', parentId: null, visibility: 'internal', sortOrder: 3 },
-  { id: 'folder-forms', name: 'Biểu mẫu & Quy định', slug: 'bieu-mau-quy-dinh', parentId: null, visibility: 'internal', sortOrder: 4 },
+  { id: 'folder-forms', name: 'Quy định & Chính sách', slug: 'quy-dinh-chinh-sach', parentId: null, visibility: 'internal', sortOrder: 4 },
 ];
 
 const DEMO_PAGES = [

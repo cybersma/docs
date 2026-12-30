@@ -305,8 +305,23 @@ function showPanel(name) {
   document.getElementById('files-view').hidden = name !== 'files';
   document.getElementById('editor-view').hidden = name !== 'editor';
   document.getElementById('history-panel').hidden = name !== 'history';
+  const docsBtn = document.getElementById('docs-nav-btn');
   const filesBtn = document.getElementById('files-nav-btn');
-  if (filesBtn) filesBtn.classList.toggle('is-active', name === 'files');
+  const treeEl = document.getElementById('docs-tree');
+  const treeLabel = document.getElementById('docs-tree-section-label');
+  const filesNote = document.getElementById('sidebar-files-note');
+  const isFiles = name === 'files';
+  if (filesBtn) {
+    filesBtn.classList.toggle('is-active', isFiles);
+    filesBtn.setAttribute('aria-selected', String(isFiles));
+  }
+  if (docsBtn) {
+    docsBtn.classList.toggle('is-active', !isFiles);
+    docsBtn.setAttribute('aria-selected', String(!isFiles));
+  }
+  if (treeEl) treeEl.hidden = isFiles;
+  if (treeLabel) treeLabel.hidden = isFiles;
+  if (filesNote) filesNote.hidden = !isFiles;
 }
 
 function startOtpCooldown(seconds = 60) {
@@ -359,9 +374,38 @@ async function doRequestOtp(email) {
   }
 }
 
+function folderCategoryMeta(name) {
+  const n = String(name || '').toLowerCase();
+  if (n.includes('runbook') || n.includes('sự cố') || n.includes('su co') || n.includes('incident')) {
+    return { cls: 'is-runbook', path: 'M13 2 3 14h9l-1 8 10-12h-9l1-8Z' };
+  }
+  if (n.includes('sop') || n.includes('vận hành') || n.includes('van hanh')) {
+    return { cls: 'is-sop', path: 'M9 5H7a2 2 0 0 0-2 2v12a2 2 0 0 0 2 2h10a2 2 0 0 0 2-2V7a2 2 0 0 0-2-2h-2M9 5a2 2 0 0 1 2-2h2a2 2 0 0 1 2 2M9 5h6M9 12h6M9 16h4' };
+  }
+  if (n.includes('biểu mẫu') || n.includes('bieu mau') || n.includes('quy định') || n.includes('quy dinh') || n.includes('policy')) {
+    return { cls: 'is-policy', path: 'M12 3 4 6v6c0 5 3.4 8.2 8 9 4.6-.8 8-4 8-9V6l-8-3Z' };
+  }
+  return { cls: 'is-guide', path: 'M4 19.5A2.5 2.5 0 0 1 6.5 17H20M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z' };
+}
+
+function makeFolderIcon(name) {
+  const meta = folderCategoryMeta(name);
+  const wrap = el('span', `tree-folder-icon ${meta.cls}`);
+  wrap.setAttribute('aria-hidden', 'true');
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 24 24');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', meta.path);
+  svg.append(p);
+  wrap.append(svg);
+  return wrap;
+}
+
 function renderTree(filterPages = null) {
   const tree = document.getElementById('docs-tree');
   const pages = filterPages || state.pages;
+  const docsCountBadge = document.getElementById('docs-count-badge');
+  if (docsCountBadge) docsCountBadge.textContent = String(state.pages.length);
   tree.replaceChildren();
 
   const makePageBtn = page => {
@@ -369,8 +413,10 @@ function renderTree(filterPages = null) {
     btn.type = 'button';
     btn.title = page.title;
     btn.append(el('span', 'tree-item-title', page.title));
-    if (page.visibility === 'public') btn.append(el('span', 'badge public', 'Public'));
-    else btn.append(el('span', 'badge internal', 'IT'));
+    const meta = el('span', 'tree-item-meta');
+    if (page.visibility === 'public') meta.append(el('span', 'tree-vis-tag is-public', 'Public · Nhân viên'));
+    else meta.append(el('span', 'tree-vis-tag is-internal', 'Nội bộ IT'));
+    btn.append(meta);
     btn.addEventListener('click', () => {
       setMobileDrawerOpen(false);
       openPage(page.slug);
@@ -389,7 +435,7 @@ function renderTree(filterPages = null) {
     const items = pages.filter(p => p.folderId === folder.id);
     const head = el('div', 'tree-folder-head');
     const label = el('span', 'tree-folder-label');
-    label.append(el('span', '', folder.name), el('span', 'tree-folder-count', items.length));
+    label.append(makeFolderIcon(folder.name), el('span', '', folder.name), el('span', 'tree-folder-count', items.length));
     head.append(label);
     if (state.me?.canEdit) {
       const del = el('button', 'btn-ghost btn-sm', '×');
@@ -826,6 +872,16 @@ function bindEvents() {
       toast('Đã tạo thư mục.');
     } catch (err) {
       toast(err.message);
+    }
+  });
+  document.getElementById('docs-nav-btn')?.addEventListener('click', () => {
+    setMobileDrawerOpen(false);
+    if (state.currentPage) {
+      window.history.replaceState(null, '', `#page=${encodeURIComponent(state.currentPage.slug)}`);
+      showPanel('page');
+    } else {
+      window.history.replaceState(null, '', '#');
+      showPanel('empty');
     }
   });
   document.getElementById('files-nav-btn').addEventListener('click', async () => {

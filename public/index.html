@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="app.css?v=7">
+  <link rel="stylesheet" href="app.css?v=8">
 </head>
 <body>
   <div id="demo-banner" class="demo-banner" hidden>
@@ -43,12 +43,25 @@
         <button type="button" class="btn-ghost btn-sm" id="new-folder-btn">+ Thư mục</button>
       </div>
 
-      <button type="button" class="nav-special-btn" id="files-nav-btn" hidden>
-        <span>Biểu mẫu &amp; File mẫu</span>
-        <span class="badge internal" id="files-count-badge">0</span>
-      </button>
+      <div class="sidebar-mode-nav" id="sidebar-mode-nav" role="tablist" aria-label="Loại nội dung">
+        <button type="button" class="mode-nav-btn is-active" id="docs-nav-btn" role="tab" aria-selected="true">
+          <span class="mode-nav-icon is-docs" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M4 19.5A2.5 2.5 0 0 1 6.5 17H20"></path><path d="M6.5 2H20v20H6.5A2.5 2.5 0 0 1 4 19.5v-15A2.5 2.5 0 0 1 6.5 2Z"></path></svg></span>
+          <span class="mode-nav-copy"><strong>Bài viết &amp; Runbook</strong><small>Hướng dẫn, SOP, sự cố</small></span>
+          <span class="mode-nav-count" id="docs-count-badge">0</span>
+        </button>
+        <button type="button" class="mode-nav-btn" id="files-nav-btn" role="tab" aria-selected="false" hidden>
+          <span class="mode-nav-icon is-files" aria-hidden="true"><svg viewBox="0 0 24 24"><path d="M14 2H6a2 2 0 0 0-2 2v16a2 2 0 0 0 2 2h12a2 2 0 0 0 2-2V8Z"></path><path d="M14 2v6h6"></path><path d="M12 18v-6M9.5 15.5 12 18l2.5-2.5"></path></svg></span>
+          <span class="mode-nav-copy"><strong>Biểu mẫu &amp; File mẫu</strong><small>Tải về dùng ngay</small></span>
+          <span class="mode-nav-count" id="files-count-badge">0</span>
+        </button>
+      </div>
 
+      <div class="sidebar-section-label" id="docs-tree-section-label">Danh mục bài viết</div>
       <nav class="tree" id="docs-tree" aria-label="Cây tài liệu"></nav>
+      <div class="sidebar-files-note" id="sidebar-files-note" hidden>
+        <strong>Kho biểu mẫu &amp; file mẫu</strong>
+        <p>Đang hiển thị các file mẫu dùng chung ở khung bên phải. Chọn <em>Bài viết &amp; Runbook</em> phía trên để quay lại danh mục hướng dẫn, SOP và Runbook.</p>
+      </div>
 
       <div class="sidebar-footer">
         <div id="auth-employee" hidden>
@@ -269,6 +282,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=7" defer></script>
+  <script src="app.js?v=8" defer></script>
 </body>
 </html>
