@@ -7,7 +7,7 @@
   <link rel="preconnect" href="https://fonts.googleapis.com">
   <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
   <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
-  <link rel="stylesheet" href="app.css?v=8">
+  <link rel="stylesheet" href="app.css?v=9">
 </head>
 <body>
   <div id="demo-banner" class="demo-banner" hidden>
@@ -56,7 +56,10 @@
         </button>
       </div>
 
-      <div class="sidebar-section-label" id="docs-tree-section-label">Danh mục bài viết</div>
+      <div class="sidebar-section-label" id="docs-tree-section-label">
+        <span>Danh mục bài viết</span>
+        <button type="button" class="sidebar-collapse-all-btn" id="toggle-all-folders-btn">Thu gọn</button>
+      </div>
       <nav class="tree" id="docs-tree" aria-label="Cây tài liệu"></nav>
       <div class="sidebar-files-note" id="sidebar-files-note" hidden>
         <strong>Kho biểu mẫu &amp; file mẫu</strong>
@@ -282,6 +285,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=8" defer></script>
+  <script src="app.js?v=9" defer></script>
 </body>
 </html>

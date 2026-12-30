@@ -1,3 +1,18 @@
+const COLLAPSED_STORAGE_KEY = 'cybersma_docs_collapsed_folders';
+function loadCollapsedFolders() {
+  try {
+    const raw = JSON.parse(localStorage.getItem(COLLAPSED_STORAGE_KEY) || '[]');
+    return new Set(Array.isArray(raw) ? raw : []);
+  } catch {
+    return new Set();
+  }
+}
+function saveCollapsedFolders(set) {
+  try {
+    localStorage.setItem(COLLAPSED_STORAGE_KEY, JSON.stringify([...set]));
+  } catch { /* ignore storage errors */ }
+}
+
 const state = {
   me: null,
   employee: null,
@@ -13,6 +28,7 @@ const state = {
   editingId: null,
   editingFileId: null,
   activePanel: 'empty',
+  collapsedFolders: loadCollapsedFolders(),
 };
 
 const CATEGORY_LABELS = {
@@ -401,6 +417,32 @@ function makeFolderIcon(name) {
   return wrap;
 }
 
+function makeChevronIcon() {
+  const svg = document.createElementNS('http://www.w3.org/2000/svg', 'svg');
+  svg.setAttribute('viewBox', '0 0 16 16');
+  svg.setAttribute('class', 'tree-folder-chevron');
+  svg.setAttribute('aria-hidden', 'true');
+  const p = document.createElementNS('http://www.w3.org/2000/svg', 'path');
+  p.setAttribute('d', 'm4 6 4 4 4-4');
+  svg.append(p);
+  return svg;
+}
+
+function getAllFolderKeys() {
+  const keys = state.folders.map(f => f.id);
+  if (state.pages.some(p => !p.folderId)) keys.push('__root__');
+  return keys;
+}
+
+function syncCollapseAllButton() {
+  const btn = document.getElementById('toggle-all-folders-btn');
+  if (!btn) return;
+  const keys = getAllFolderKeys();
+  btn.hidden = keys.length === 0;
+  const allCollapsed = keys.length > 0 && keys.every(k => state.collapsedFolders.has(k));
+  btn.textContent = allCollapsed ? 'Mở tất cả' : 'Thu gọn';
+}
+
 function renderTree(filterPages = null) {
   const tree = document.getElementById('docs-tree');
   const pages = filterPages || state.pages;
@@ -430,52 +472,74 @@ function renderTree(filterPages = null) {
     return;
   }
 
-  for (const folder of state.folders) {
+  const buildFolderSection = (folderKey, name, items, folderObj = null) => {
     const section = el('div', 'tree-folder');
-    const items = pages.filter(p => p.folderId === folder.id);
+    const isCollapsed = state.collapsedFolders.has(folderKey);
     const head = el('div', 'tree-folder-head');
+    const toggle = el('button', 'tree-folder-toggle');
+    toggle.type = 'button';
+    toggle.setAttribute('aria-expanded', String(!isCollapsed));
     const label = el('span', 'tree-folder-label');
-    label.append(makeFolderIcon(folder.name), el('span', '', folder.name), el('span', 'tree-folder-count', items.length));
-    head.append(label);
-    if (state.me?.canEdit) {
+    if (folderObj) label.append(makeFolderIcon(name));
+    label.append(el('span', '', name));
+    const end = el('span', 'tree-folder-end');
+    end.append(el('span', 'tree-folder-count', items.length), makeChevronIcon());
+    toggle.append(label, end);
+    head.append(toggle);
+
+    const listWrap = el('div', 'tree-folder-items');
+    listWrap.hidden = isCollapsed;
+    if (!items.length) listWrap.append(el('small', 'muted tree-empty', '(Trống)'));
+    else items.forEach(p => listWrap.append(makePageBtn(p)));
+
+    toggle.addEventListener('click', () => {
+      const nextCollapsed = !state.collapsedFolders.has(folderKey);
+      if (nextCollapsed) state.collapsedFolders.add(folderKey);
+      else state.collapsedFolders.delete(folderKey);
+      saveCollapsedFolders(state.collapsedFolders);
+      toggle.setAttribute('aria-expanded', String(!nextCollapsed));
+      listWrap.hidden = nextCollapsed;
+      syncCollapseAllButton();
+    });
+
+    if (folderObj && state.me?.canEdit) {
       const del = el('button', 'btn-ghost btn-sm', '×');
       del.type = 'button';
       del.title = 'Xóa thư mục';
       del.addEventListener('click', async () => {
         const confirmed = await showConfirmDialog({
           title: 'Xóa thư mục?',
-          message: `Thư mục "${folder.name}" sẽ bị xóa. Các tài liệu bên trong sẽ được giữ lại ở mục Tài liệu.`,
+          message: `Thư mục "${name}" sẽ bị xóa. Các tài liệu bên trong sẽ được giữ lại ở mục Tài liệu.`,
           confirmLabel: 'Xóa thư mục',
           cancelLabel: 'Hủy',
           danger: true,
         });
         if (!confirmed) return;
-        await api(`/api/folders/${encodeURIComponent(folder.id)}`, { method: 'DELETE' });
+        await api(`/api/folders/${encodeURIComponent(folderObj.id)}`, { method: 'DELETE' });
         await loadTree();
       });
       head.append(del);
     }
-    section.append(head);
-    if (!items.length) section.append(el('small', 'muted tree-empty', '(Trống)'));
-    else items.forEach(p => section.append(makePageBtn(p)));
-    tree.append(section);
+
+    section.append(head, listWrap);
+    return section;
+  };
+
+  for (const folder of state.folders) {
+    const items = pages.filter(p => p.folderId === folder.id);
+    tree.append(buildFolderSection(folder.id, folder.name, items, folder));
   }
 
   const rootPages = pages.filter(p => !p.folderId);
   if (rootPages.length) {
-    const section = el('div', 'tree-folder');
-    const head = el('div', 'tree-folder-head');
-    const label = el('span', 'tree-folder-label');
-    label.append(el('span', '', 'Tài liệu'), el('span', 'tree-folder-count', rootPages.length));
-    head.append(label);
-    section.append(head);
-    rootPages.forEach(p => section.append(makePageBtn(p)));
-    tree.append(section);
+    tree.append(buildFolderSection('__root__', 'Tài liệu', rootPages, null));
   }
 
   if (!state.folders.length && !pages.length) {
     tree.append(el('p', 'muted tree-empty', state.me?.canEdit ? 'Chưa có tài liệu nào. Bấm "+ Trang mới" để bắt đầu.' : 'Chưa có tài liệu công khai.'));
   }
+
+  syncCollapseAllButton();
 
   // Home stats strip
   const stats = document.getElementById('home-stats');
@@ -873,6 +937,14 @@ function bindEvents() {
     } catch (err) {
       toast(err.message);
     }
+  });
+  document.getElementById('toggle-all-folders-btn')?.addEventListener('click', () => {
+    const keys = getAllFolderKeys();
+    const allCollapsed = keys.length > 0 && keys.every(k => state.collapsedFolders.has(k));
+    if (allCollapsed) state.collapsedFolders.clear();
+    else keys.forEach(k => state.collapsedFolders.add(k));
+    saveCollapsedFolders(state.collapsedFolders);
+    renderTree();
   });
   document.getElementById('docs-nav-btn')?.addEventListener('click', () => {
     setMobileDrawerOpen(false);
