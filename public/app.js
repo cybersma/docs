@@ -135,10 +135,59 @@ function appendInline(parent, text) {
 }
 
 // XSS-safe Markdown renderer built strictly with DOM nodes.
+function slugifyHeading(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9]+/g, '-')
+    .replace(/^-+|-+$/g, '') || 'section';
+}
+
+function makeCodeBlock(lang, codeText, { isMermaid = false } = {}) {
+  const box = el('div', isMermaid ? 'mermaid-block' : 'code-block');
+  const head = el('div', 'code-block-head');
+  head.append(el('span', '', isMermaid ? 'Mermaid Diagram' : (lang || 'Code')));
+  const copyBtn = el('button', 'code-copy-btn', 'Sao chép');
+  copyBtn.type = 'button';
+  copyBtn.addEventListener('click', async () => {
+    try {
+      await navigator.clipboard.writeText(codeText);
+      copyBtn.textContent = 'Đã chép';
+      setTimeout(() => { copyBtn.textContent = 'Sao chép'; }, 1600);
+    } catch {
+      toast('Không thể sao chép tự động.');
+    }
+  });
+  head.append(copyBtn);
+  const pre = el('pre');
+  pre.append(el('code', '', codeText));
+  box.append(head, pre);
+  return box;
+}
+
 function renderMarkdown(container, markdown) {
   container.replaceChildren();
+  const headings = [];
+  const usedIds = new Set();
   const lines = String(markdown || '').split(/\r?\n/);
   let i = 0;
+
+  const registerHeading = (tag, rawText) => {
+    const h = el(tag);
+    appendInline(h, rawText);
+    const base = slugifyHeading(h.textContent);
+    let id = base;
+    let n = 2;
+    while (usedIds.has(id)) { id = `${base}-${n++}`; }
+    usedIds.add(id);
+    h.id = id;
+    if (tag === 'h2' || tag === 'h3') {
+      headings.push({ id, level: tag === 'h2' ? 2 : 3, text: h.textContent });
+    }
+    return h;
+  };
+
   while (i < lines.length) {
     const line = lines[i];
     if (line.trim().startsWith('```')) {
@@ -150,26 +199,17 @@ function renderMarkdown(container, markdown) {
         i += 1;
       }
       i += 1;
-      if (lang === 'mermaid') {
-        const box = el('div', 'mermaid-block');
-        box.append(el('small', '', 'Mermaid Diagram'));
-        const pre = el('pre');
-        pre.append(el('code', '', buf.join('\n')));
-        box.append(pre);
-        container.append(box);
-      } else {
-        const pre = el('pre');
-        pre.append(el('code', '', buf.join('\n')));
-        container.append(pre);
-      }
+      container.append(makeCodeBlock(lang, buf.join('\n'), { isMermaid: lang === 'mermaid' }));
       continue;
     }
-    if (/^###\s+/.test(line)) {
-      const h = el('h3'); appendInline(h, line.replace(/^###\s+/, '')); container.append(h);
+    if (/^---+$/.test(line.trim())) {
+      container.append(el('hr'));
+    } else if (/^###\s+/.test(line)) {
+      container.append(registerHeading('h3', line.replace(/^###\s+/, '')));
     } else if (/^##\s+/.test(line)) {
-      const h = el('h2'); appendInline(h, line.replace(/^##\s+/, '')); container.append(h);
+      container.append(registerHeading('h2', line.replace(/^##\s+/, '')));
     } else if (/^#\s+/.test(line)) {
-      const h = el('h1'); appendInline(h, line.replace(/^#\s+/, '')); container.append(h);
+      container.append(registerHeading('h1', line.replace(/^#\s+/, '')));
     } else if (/^>\s+/.test(line)) {
       const bq = el('blockquote'); appendInline(bq, line.replace(/^>\s+/, '')); container.append(bq);
     } else if (/^[-*]\s+/.test(line)) {
@@ -179,6 +219,34 @@ function renderMarkdown(container, markdown) {
       }
       container.append(ul);
       continue;
+    } else if (/^\d+\.\s+/.test(line)) {
+      const ol = el('ol');
+      while (i < lines.length && /^\d+\.\s+/.test(lines[i])) {
+        const li = el('li'); appendInline(li, lines[i].replace(/^\d+\.\s+/, '')); ol.append(li); i += 1;
+      }
+      container.append(ol);
+      continue;
+    } else if (line.includes('|') && i + 1 < lines.length && /^\s*\|?[\s:-]+\|[\s|:-]*$/.test(lines[i + 1])) {
+      const parseRow = raw => raw.trim().replace(/^\||\|$/g, '').split('|').map(c => c.trim());
+      const wrap = el('div', 'md-table-wrap');
+      const table = el('table', 'md-table');
+      const thead = el('thead');
+      const headTr = el('tr');
+      parseRow(line).forEach(cell => { const th = el('th'); appendInline(th, cell); headTr.append(th); });
+      thead.append(headTr);
+      table.append(thead);
+      i += 2;
+      const tbody = el('tbody');
+      while (i < lines.length && lines[i].includes('|') && lines[i].trim() !== '') {
+        const tr = el('tr');
+        parseRow(lines[i]).forEach(cell => { const td = el('td'); appendInline(td, cell); tr.append(td); });
+        tbody.append(tr);
+        i += 1;
+      }
+      table.append(tbody);
+      wrap.append(table);
+      container.append(wrap);
+      continue;
     } else if (line.trim() === '') {
       // skip blank line
     } else {
@@ -186,10 +254,48 @@ function renderMarkdown(container, markdown) {
     }
     i += 1;
   }
+  return headings;
+}
+
+function renderToc(headings = []) {
+  const layout = document.getElementById('page-view');
+  const card = document.getElementById('page-toc-card');
+  const nav = document.getElementById('page-toc');
+  if (!layout || !card || !nav) return;
+  if (headings.length < 2) {
+    card.hidden = true;
+    layout.classList.add('no-toc');
+    nav.replaceChildren();
+    return;
+  }
+  card.hidden = false;
+  layout.classList.remove('no-toc');
+  nav.replaceChildren(...headings.map(item => {
+    const a = el('a', `toc-link level-${item.level}`, item.text);
+    a.href = `#${item.id}`;
+    return a;
+  }));
+}
+
+function setMobileDrawerOpen(open) {
+  const sidebar = document.getElementById('docs-sidebar');
+  const backdrop = document.getElementById('sidebar-backdrop');
+  const menuBtn = document.getElementById('mobile-menu-btn');
+  if (!sidebar || !backdrop) return;
+  sidebar.classList.toggle('is-open', Boolean(open));
+  backdrop.hidden = !open;
+  if (menuBtn) menuBtn.setAttribute('aria-expanded', open ? 'true' : 'false');
+}
+
+function fileExtensionLabel(fileName) {
+  const parts = String(fileName || '').split('.');
+  if (parts.length < 2) return 'FILE';
+  return parts.pop().toUpperCase().slice(0, 4);
 }
 
 function showPanel(name) {
   state.activePanel = name;
+  document.body.classList.toggle('is-auth-gate', name === 'otp');
   const shell = document.querySelector('.docs-shell');
   if (shell) shell.classList.toggle('is-auth-gate', name === 'otp');
   const otpGate = document.getElementById('otp-gate');
@@ -261,35 +367,50 @@ function renderTree(filterPages = null) {
   const makePageBtn = page => {
     const btn = el('button', `tree-item${state.currentPage?.id === page.id ? ' is-active' : ''}`);
     btn.type = 'button';
-    btn.append(el('span', '', page.title));
+    btn.title = page.title;
+    btn.append(el('span', 'tree-item-title', page.title));
     if (page.visibility === 'public') btn.append(el('span', 'badge public', 'Public'));
     else btn.append(el('span', 'badge internal', 'IT'));
-    btn.addEventListener('click', () => openPage(page.slug));
+    btn.addEventListener('click', () => {
+      setMobileDrawerOpen(false);
+      openPage(page.slug);
+    });
     return btn;
   };
 
   if (filterPages) {
-    if (!pages.length) { tree.append(el('p', 'muted', 'Không tìm thấy tài liệu phù hợp.')); return; }
+    if (!pages.length) { tree.append(el('p', 'muted tree-empty', 'Không tìm thấy tài liệu phù hợp.')); return; }
     pages.forEach(p => tree.append(makePageBtn(p)));
     return;
   }
 
   for (const folder of state.folders) {
     const section = el('div', 'tree-folder');
+    const items = pages.filter(p => p.folderId === folder.id);
     const head = el('div', 'tree-folder-head');
-    head.append(el('span', '', folder.name));
+    const label = el('span', 'tree-folder-label');
+    label.append(el('span', '', folder.name), el('span', 'tree-folder-count', items.length));
+    head.append(label);
     if (state.me?.canEdit) {
       const del = el('button', 'btn-ghost btn-sm', '×');
+      del.type = 'button';
       del.title = 'Xóa thư mục';
       del.addEventListener('click', async () => {
+        const confirmed = await showConfirmDialog({
+          title: 'Xóa thư mục?',
+          message: `Thư mục "${folder.name}" sẽ bị xóa. Các tài liệu bên trong sẽ được giữ lại ở mục Tài liệu.`,
+          confirmLabel: 'Xóa thư mục',
+          cancelLabel: 'Hủy',
+          danger: true,
+        });
+        if (!confirmed) return;
         await api(`/api/folders/${encodeURIComponent(folder.id)}`, { method: 'DELETE' });
         await loadTree();
       });
       head.append(del);
     }
     section.append(head);
-    const items = pages.filter(p => p.folderId === folder.id);
-    if (!items.length) section.append(el('small', 'muted', '  (Trống)'));
+    if (!items.length) section.append(el('small', 'muted tree-empty', '(Trống)'));
     else items.forEach(p => section.append(makePageBtn(p)));
     tree.append(section);
   }
@@ -297,13 +418,34 @@ function renderTree(filterPages = null) {
   const rootPages = pages.filter(p => !p.folderId);
   if (rootPages.length) {
     const section = el('div', 'tree-folder');
-    section.append(el('div', 'tree-folder-head', 'Tài liệu'));
+    const head = el('div', 'tree-folder-head');
+    const label = el('span', 'tree-folder-label');
+    label.append(el('span', '', 'Tài liệu'), el('span', 'tree-folder-count', rootPages.length));
+    head.append(label);
+    section.append(head);
     rootPages.forEach(p => section.append(makePageBtn(p)));
     tree.append(section);
   }
 
   if (!state.folders.length && !pages.length) {
-    tree.append(el('p', 'muted', state.me?.canEdit ? 'Chưa có tài liệu nào. Bấm "+ Trang mới" để bắt đầu.' : 'Chưa có tài liệu công khai.'));
+    tree.append(el('p', 'muted tree-empty', state.me?.canEdit ? 'Chưa có tài liệu nào. Bấm "+ Trang mới" để bắt đầu.' : 'Chưa có tài liệu công khai.'));
+  }
+
+  // Home stats strip
+  const stats = document.getElementById('home-stats');
+  if (stats) {
+    const pubCount = state.pages.filter(p => p.visibility === 'public').length;
+    const stat = (labelText, value) => {
+      const box = el('div', 'home-stat');
+      box.append(el('small', '', labelText), el('strong', '', value));
+      return box;
+    };
+    stats.replaceChildren(
+      stat('Tổng tài liệu', state.pages.length),
+      stat('Thư mục', state.folders.length),
+      stat('File mẫu', state.files.length),
+      stat('Công khai', pubCount),
+    );
   }
 
   // Highlights on empty state
@@ -311,7 +453,14 @@ function renderTree(filterPages = null) {
   grid.replaceChildren(...state.pages.slice(0, 6).map(page => {
     const card = el('button', 'doc-card');
     card.type = 'button';
-    card.append(el('strong', '', page.title), el('small', '', page.summary || (page.visibility === 'public' ? 'Hướng dẫn công khai' : 'Tài liệu nội bộ IT')));
+    const top = el('div', 'badges');
+    top.append(el('span', `badge ${page.visibility}`, page.visibility === 'public' ? 'Công khai' : 'Nội bộ IT'));
+    card.append(
+      top,
+      el('strong', '', page.title),
+      el('small', '', page.summary || (page.visibility === 'public' ? 'Hướng dẫn công khai' : 'Tài liệu nội bộ IT')),
+      el('div', 'doc-card-foot', page.updatedAt ? `Cập nhật ${formatDate(page.updatedAt)}` : `Phiên bản v${page.version || 1}`),
+    );
     card.addEventListener('click', () => openPage(page.slug));
     return card;
   }));
@@ -336,6 +485,7 @@ function renderTree(filterPages = null) {
 
 function createFileRow(file, { showPageLink = true } = {}) {
   const row = el('div', 'file-row');
+  const extBadge = el('div', `file-ext cat-${file.category || 'other'}`, fileExtensionLabel(file.fileName));
   const main = el('div', 'file-row-main');
   const titleLine = el('div', 'file-title-line');
   titleLine.append(
@@ -414,7 +564,7 @@ function createFileRow(file, { showPageLink = true } = {}) {
     actions.append(editBtn, delBtn);
   }
 
-  row.append(main, actions);
+  row.append(extBadge, main, actions);
   return row;
 }
 
@@ -465,6 +615,7 @@ async function loadFiles() {
     if (!q && !category) {
       const badge = document.getElementById('files-count-badge');
       if (badge) badge.textContent = String(state.files.length);
+      if (state.activePanel === 'empty') renderTree();
     }
     renderFilesList();
   } catch (err) {
@@ -494,7 +645,10 @@ function openFileDialog({ file = null, pageId = null } = {}) {
 async function loadTree() {
   try {
     const data = await api('/api/tree');
-    document.getElementById('site-title').textContent = data.siteTitle || 'IT Knowledge Base';
+    const siteTitle = data.siteTitle || 'IT Knowledge Base';
+    document.getElementById('site-title').textContent = siteTitle;
+    const mobTitle = document.getElementById('mobile-site-title');
+    if (mobTitle) mobTitle.textContent = siteTitle;
     if (data.workspaceSlug) document.getElementById('workspace-badge').textContent = `docs-${data.workspaceSlug}.cybersma.org`;
     state.folders = data.folders || [];
     state.pages = data.pages || [];
@@ -528,7 +682,19 @@ async function openPage(slugOrId) {
       refs.hidden = true;
     }
 
-    renderMarkdown(document.getElementById('page-body'), page.contentMd);
+    const folder = state.folders.find(f => f.id === page.folderId);
+    const breadcrumb = document.getElementById('page-breadcrumb');
+    if (breadcrumb) {
+      if (folder) {
+        breadcrumb.textContent = `${folder.name}  /  ${page.title}`;
+        breadcrumb.hidden = false;
+      } else {
+        breadcrumb.hidden = true;
+      }
+    }
+
+    const headings = renderMarkdown(document.getElementById('page-body'), page.contentMd);
+    renderToc(headings);
     renderPageAttachments(page.attachments || []);
     const pageActions = document.getElementById('page-actions');
     const canEdit = Boolean(state.me?.canEdit);
@@ -663,10 +829,14 @@ function bindEvents() {
     }
   });
   document.getElementById('files-nav-btn').addEventListener('click', async () => {
+    setMobileDrawerOpen(false);
     window.history.replaceState(null, '', '#files');
     showPanel('files');
     await loadFiles();
   });
+  document.getElementById('mobile-menu-btn')?.addEventListener('click', () => setMobileDrawerOpen(true));
+  document.getElementById('mobile-close-btn')?.addEventListener('click', () => setMobileDrawerOpen(false));
+  document.getElementById('sidebar-backdrop')?.addEventListener('click', () => setMobileDrawerOpen(false));
   let filesSearchTimer;
   document.getElementById('files-search-input').addEventListener('input', () => {
     clearTimeout(filesSearchTimer);
@@ -786,6 +956,8 @@ function bindEvents() {
       document.getElementById('logout-btn').hidden = true;
       document.getElementById('demo-portal-link').hidden = false;
       document.getElementById('site-title').textContent = 'IT Knowledge Base (Demo)';
+      const mobTitle = document.getElementById('mobile-site-title');
+      if (mobTitle) mobTitle.textContent = 'IT Knowledge Base (Demo)';
       document.getElementById('workspace-badge').textContent = 'docs-demo.cybersma.org';
     }
     document.getElementById('auth-employee').hidden = true;
