@@ -48,6 +48,10 @@ export async function getSession(request, env) {
   const token = readCookie(request, SESSION_COOKIE_NAME);
   const session = await verifySessionToken(token, secret);
   if (!session || session.typ === 'employee') return null;
+  if (env.BYOC_WORKSPACE_ID) {
+    if (session.workspaceId !== env.BYOC_WORKSPACE_ID) return null;
+    return session;
+  }
   const tenantSlug = extractTenantDocsSlug(request);
   if (tenantSlug && session.workspaceSlug && session.workspaceSlug.toLowerCase() !== tenantSlug) {
     return null;
@@ -84,6 +88,9 @@ export async function verifyPlatformSsoToken(rawToken, env) {
   const userId = String(user.userId || body.userId || email).trim();
   const name = String(user.name || user.fullName || body.name || email).trim();
   if (!email || !workspaceId) throw new Error('SSO không cung cấp email/workspace');
+  if (env.BYOC_WORKSPACE_ID && workspaceId !== env.BYOC_WORKSPACE_ID) {
+    throw Object.assign(new Error('Phiên SSO không thuộc workspace BYOC này'), { status: 403 });
+  }
   return { userId, email, name, workspaceId, workspaceSlug, workspaceRole };
 }
 
