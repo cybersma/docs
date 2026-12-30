@@ -227,7 +227,18 @@
     </form>
   </dialog>
 
+  <dialog id="confirm-dialog" class="modal" aria-labelledby="confirm-title">
+    <div class="form-stack">
+      <h3 id="confirm-title">Xác nhận thao tác</h3>
+      <p id="confirm-message" class="muted"></p>
+      <div class="row-actions">
+        <button type="button" class="btn-ghost" id="confirm-cancel-btn">Hủy</button>
+        <button type="button" class="btn-danger" id="confirm-ok-btn">Xác nhận</button>
+      </div>
+    </div>
+  </dialog>
+
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=4" defer></script>
+  <script src="app.js?v=5" defer></script>
 </body>
 </html>

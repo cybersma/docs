@@ -92,6 +92,7 @@ h2 { margin: 0 0 10px; font-size: 1.15rem; }
 .badge.cat-script { background: #e2e8f0; color: #0f172a; }
 .badge.cat-other { background: #f1f5f9; color: #475569; }
 .modal { border: 1px solid var(--border); border-radius: 14px; padding: 20px; width: min(440px, 92vw); }
+.modal::backdrop { background: rgba(15, 23, 42, .36); }
 .modal-wide { width: min(580px, 94vw); }
 .toast { position: fixed; bottom: 20px; right: 20px; background: #0f172a; color: #fff; padding: 10px 16px; border-radius: 10px; font-size: .86rem; z-index: 50; }
 .docs-shell.is-auth-gate { grid-template-columns: 1fr; }
