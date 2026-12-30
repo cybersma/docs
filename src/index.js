@@ -18,6 +18,7 @@ import {
   requestEmployeeOtp,
   verifyEmployeeOtp,
 } from './employee-auth.js';
+import { handleDemoRequest, isDemoDocsRequest } from './demo.js';
 import {
   destroyWorkspaceData,
   exportWorkspaceSnapshot,
@@ -328,6 +329,13 @@ export async function handleRequest(request, env, ctx) {
       return json({ error: err?.message || 'Portal operation failed' }, err?.status || 400);
     }
     return json({ error: 'Not found' }, 404);
+  }
+
+  // --- Dedicated read-only Demo mode (docs-demo.<base-domain>) ---
+  if (isDemoDocsRequest(request)) {
+    const demoResponse = handleDemoRequest(request);
+    if (demoResponse) return demoResponse;
+    return env.ASSETS.fetch(request);
   }
 
   // --- CyberSMA SSO ---

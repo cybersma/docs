@@ -560,3 +560,86 @@ test('Internal forms & templates library enforces SSO, RBAC, versioning, safe do
   }), env);
   assert.equal((await bFilesRes.json()).files.length, 1);
 });
+
+test('Dedicated docs-demo mode serves curated read-only content without touching D1 or R2', async () => {
+  const throwingDb = {
+    prepare() { throw new Error('Demo mode must not query D1'); },
+    batch() { throw new Error('Demo mode must not batch D1'); },
+  };
+  const throwingR2 = {
+    get() { throw new Error('Demo mode must not read R2'); },
+    put() { throw new Error('Demo mode must not write R2'); },
+    delete() { throw new Error('Demo mode must not delete R2'); },
+  };
+  const env = makeEnv(throwingDb, throwingR2);
+
+  // Public info & auth/me return demoMode without requiring login
+  const infoRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/public/info'), env);
+  assert.equal(infoRes.status, 200);
+  const info = await infoRes.json();
+  assert.equal(info.demoMode, true);
+  assert.equal(info.workspaceSlug, 'demo');
+
+  const meRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/auth/me'), env);
+  assert.equal(meRes.status, 200);
+  const me = await meRes.json();
+  assert.equal(me.authenticated, true);
+  assert.equal(me.demoMode, true);
+  assert.equal(me.canEdit, false);
+
+  // Tree, search, page + attachments, revisions, files all work in memory
+  const treeRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/tree'), env);
+  assert.equal(treeRes.status, 200);
+  const tree = await treeRes.json();
+  assert.ok(tree.folders.length >= 4);
+  assert.ok(tree.pages.length >= 6);
+
+  const searchRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/search?q=firewall'), env);
+  assert.equal(searchRes.status, 200);
+  assert.equal((await searchRes.json()).items.length, 1);
+
+  const pageRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/pages/quy-trinh-cap-phat-ban-giao-laptop'), env);
+  assert.equal(pageRes.status, 200);
+  const { page } = await pageRes.json();
+  assert.ok(page.contentMd.includes('mermaid'));
+  assert.ok(page.attachments.length >= 3);
+
+  const revRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/pages/quy-trinh-cap-phat-ban-giao-laptop/revisions'), env);
+  assert.equal(revRes.status, 200);
+  assert.ok((await revRes.json()).revisions.length >= 2);
+
+  const filesRes = await handleRequest(new Request('https://docs-demo.cybersma.org/api/files?category=form'), env);
+  assert.equal(filesRes.status, 200);
+  const { files } = await filesRes.json();
+  assert.ok(files.length >= 2);
+
+  // Download returns real sample content with safe headers
+  const dlRes = await handleRequest(new Request(`https://docs-demo.cybersma.org${files[0].downloadUrl}`), env);
+  assert.equal(dlRes.status, 200);
+  assert.ok(dlRes.headers.get('content-disposition').startsWith('attachment;'));
+  assert.equal(dlRes.headers.get('x-content-type-options'), 'nosniff');
+  assert.ok((await dlRes.text()).length > 20);
+
+  // SSO access route redirects cleanly back to demo home
+  const ssoRes = await handleRequest(new Request('https://docs-demo.cybersma.org/__docs_access'), env);
+  assert.equal(ssoRes.status, 302);
+  assert.equal(ssoRes.headers.get('location'), 'https://docs-demo.cybersma.org/');
+
+  // Mutations are strictly blocked (403 DEMO_READ_ONLY)
+  for (const [method, urlPath] of [
+    ['POST', '/api/pages'],
+    ['PUT', '/api/pages/page-vpn'],
+    ['DELETE', '/api/pages/page-vpn'],
+    ['POST', '/api/folders'],
+    ['POST', '/api/files'],
+    ['POST', '/api/public/auth/otp/request'],
+  ]) {
+    const mutRes = await handleRequest(new Request(`https://docs-demo.cybersma.org${urlPath}`, { method }), env);
+    assert.equal(mutRes.status, 403, `Expected 403 for ${method} ${urlPath}`);
+    assert.equal((await mutRes.json()).errorCode, 'DEMO_READ_ONLY');
+  }
+
+  // Real tenant isolation remains intact (unauthenticated docs-mkt still returns 401)
+  const mktRes = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/files'), env);
+  assert.equal(mktRes.status, 401);
+});

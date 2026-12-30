@@ -1,6 +1,7 @@
 const state = {
   me: null,
   employee: null,
+  demoMode: false,
   mailConfigured: true,
   otpEmail: '',
   otpCooldownTimer: null,
@@ -529,7 +530,11 @@ async function openPage(slugOrId) {
 
     renderMarkdown(document.getElementById('page-body'), page.contentMd);
     renderPageAttachments(page.attachments || []);
-    document.getElementById('page-actions').hidden = !state.me?.canEdit;
+    const pageActions = document.getElementById('page-actions');
+    const canEdit = Boolean(state.me?.canEdit);
+    pageActions.hidden = !canEdit && !state.demoMode;
+    document.getElementById('edit-page-btn').hidden = !canEdit;
+    document.getElementById('delete-page-btn').hidden = !canEdit;
     showPanel('page');
     renderTree();
   } catch (err) {
@@ -590,14 +595,17 @@ async function openHistory() {
       const row = el('div', 'list-row');
       const info = el('div');
       info.append(el('strong', '', `v${rev.version} · ${rev.title}`), el('div', 'muted', `${formatDate(rev.created_at)} · ${rev.edited_by || 'System'}`));
-      const restore = el('button', 'btn-ghost btn-sm', 'Khôi phục');
-      restore.addEventListener('click', async () => {
-        await api(`/api/pages/${encodeURIComponent(state.currentPage.id)}/revisions/${encodeURIComponent(rev.id)}/restore`, { method: 'POST' });
-        toast(`Đã khôi phục về v${rev.version}.`);
-        await loadTree();
-        await openPage(state.currentPage.slug);
-      });
-      row.append(info, restore);
+      row.append(info);
+      if (state.me?.canEdit) {
+        const restore = el('button', 'btn-ghost btn-sm', 'Khôi phục');
+        restore.addEventListener('click', async () => {
+          await api(`/api/pages/${encodeURIComponent(state.currentPage.id)}/revisions/${encodeURIComponent(rev.id)}/restore`, { method: 'POST' });
+          toast(`Đã khôi phục về v${rev.version}.`);
+          await loadTree();
+          await openPage(state.currentPage.slug);
+        });
+        row.append(restore);
+      }
       return row;
     }));
     showPanel('history');
@@ -771,6 +779,15 @@ function bindEvents() {
     state.me = { authenticated: false, canEdit: false };
   }
   if (state.me?.authenticated) {
+    state.demoMode = Boolean(state.me.demoMode);
+    if (state.demoMode) {
+      document.getElementById('demo-banner').hidden = false;
+      document.body.classList.add('has-demo-banner');
+      document.getElementById('logout-btn').hidden = true;
+      document.getElementById('demo-portal-link').hidden = false;
+      document.getElementById('site-title').textContent = 'IT Knowledge Base (Demo)';
+      document.getElementById('workspace-badge').textContent = 'docs-demo.cybersma.org';
+    }
     document.getElementById('auth-employee').hidden = true;
     document.getElementById('auth-user').hidden = false;
     document.getElementById('user-name').textContent = state.me.name || state.me.email;
@@ -786,7 +803,12 @@ function bindEvents() {
       showPanel('files');
     } else {
       const hashMatch = /#page=([^&]+)/.exec(hash);
-      if (hashMatch) await openPage(decodeURIComponent(hashMatch[1]));
+      if (hashMatch) {
+        await openPage(decodeURIComponent(hashMatch[1]));
+      } else if (state.demoMode && state.pages.length) {
+        const featured = state.pages.find(p => p.slug === 'quy-trinh-cap-phat-ban-giao-laptop') || state.pages[0];
+        await openPage(featured.slug);
+      }
     }
     return;
   }

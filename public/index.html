@@ -4,9 +4,19 @@
   <meta charset="utf-8">
   <meta name="viewport" content="width=device-width, initial-scale=1">
   <title>CyberSMA Docs — IT Wiki, SOP &amp; Runbook</title>
-  <link rel="stylesheet" href="app.css?v=5">
+  <link rel="preconnect" href="https://fonts.googleapis.com">
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin>
+  <link rel="stylesheet" href="https://fonts.googleapis.com/css2?family=Inter:wght@400;500;600;700&display=swap">
+  <link rel="stylesheet" href="app.css?v=6">
 </head>
 <body>
+  <div id="demo-banner" class="demo-banner" hidden>
+    <div class="demo-banner-info">
+      <span class="badge demo">DEMO</span>
+      <span>Chế độ xem thử — Dữ liệu mẫu chỉ đọc, tải được file mẫu trực tiếp không cần đăng nhập.</span>
+    </div>
+    <a class="btn-primary btn-sm" href="https://cybersma.org/portal.html" target="_blank" rel="noopener noreferrer">Triển khai miễn phí trên Portal ↗</a>
+  </div>
   <div class="docs-shell is-auth-gate">
     <aside class="sidebar">
       <div class="brand">
@@ -47,6 +57,7 @@
             <small id="user-role">VIEWER</small>
           </div>
           <button type="button" class="btn-ghost btn-sm" id="logout-btn">Đăng xuất</button>
+          <a class="btn-ghost btn-sm btn-block" id="demo-portal-link" href="https://cybersma.org/portal.html" target="_blank" rel="noopener noreferrer" hidden>Mở CyberSMA Portal ↗</a>
         </div>
       </div>
     </aside>
@@ -239,6 +250,6 @@
   </dialog>
 
   <div id="toast" class="toast" hidden></div>
-  <script src="app.js?v=5" defer></script>
+  <script src="app.js?v=6" defer></script>
 </body>
 </html>
