@@ -1,5 +1,6 @@
 const BLOCK_TTL_MS = 10 * 60 * 1000;
 const ALLOW_TTL_MS = 10 * 60 * 1000;
+const LIMITS_TTL_MS = 60 * 1000;
 const FLUSH_THRESHOLD = 10;
 
 class DocsUsageBuffer {
@@ -7,6 +8,7 @@ class DocsUsageBuffer {
     this.pending = new Map();
     this.blockedUntil = new Map();
     this.allowedUntil = new Map();
+    this.unlimitedCache = new Map();
   }
 
   record(workspaceId, delta = {}) {
@@ -43,6 +45,10 @@ class DocsUsageBuffer {
       const res = await fetcher(target, { method: 'GET', headers: { 'x-portal-service-token': token } });
       if (!res.ok) return true;
       const body = await res.json().catch(() => null);
+      this.unlimitedCache.set(workspaceId, {
+        value: Boolean(body?.unlimitedSaasLimits),
+        expiresAt: Date.now() + LIMITS_TTL_MS,
+      });
       if (body?.status === 'blocked' || body?.blocked === true) {
         this.blockedUntil.set(workspaceId, Date.now() + BLOCK_TTL_MS);
         this.allowedUntil.delete(workspaceId);
@@ -52,6 +58,37 @@ class DocsUsageBuffer {
       return true;
     } catch {
       return true;
+    }
+  }
+
+  async isUnlimitedSaasLimits(env, workspaceId) {
+    if (!workspaceId || workspaceId === 'legacy') return false;
+    const cached = this.unlimitedCache.get(workspaceId);
+    if (cached && cached.expiresAt > Date.now()) return cached.value;
+
+    const statusUrl = env.PLATFORM_USAGE_STATUS_URL;
+    const token = env.PLATFORM_SSO_SERVICE_TOKEN || env.PORTAL_SERVICE_TOKEN;
+    if (!statusUrl || !token) return false;
+    try {
+      const target = `${statusUrl}?workspaceId=${encodeURIComponent(workspaceId)}&productCode=docs`;
+      const fetcher = env.PLATFORM_SERVICE?.fetch
+        ? (u, init) => env.PLATFORM_SERVICE.fetch(new Request(String(u), init))
+        : fetch;
+      const res = await fetcher(target, { method: 'GET', headers: { 'x-portal-service-token': token } });
+      if (!res.ok) return false;
+      const body = await res.json().catch(() => null);
+      const value = Boolean(body?.unlimitedSaasLimits);
+      this.unlimitedCache.set(workspaceId, { value, expiresAt: Date.now() + LIMITS_TTL_MS });
+      if (body?.status === 'blocked' || body?.blocked === true) {
+        this.blockedUntil.set(workspaceId, Date.now() + BLOCK_TTL_MS);
+        this.allowedUntil.delete(workspaceId);
+      } else {
+        this.blockedUntil.delete(workspaceId);
+        this.allowedUntil.set(workspaceId, Date.now() + ALLOW_TTL_MS);
+      }
+      return value;
+    } catch {
+      return false;
     }
   }
 

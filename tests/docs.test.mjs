@@ -643,3 +643,22 @@ test('Dedicated docs-demo mode serves curated read-only content without touching
   const mktRes = await handleRequest(new Request('https://docs-mkt.cybersma.org/api/files'), env);
   assert.equal(mktRes.status, 401);
 });
+
+test('sharedDocsUsage.isUnlimitedSaasLimits reads workspace flag from PLATFORM_SERVICE', async () => {
+  const { sharedDocsUsage } = await import('../src/usage.js');
+  const env = {
+    PLATFORM_USAGE_STATUS_URL: 'https://cybersma.org/api/internal/usage/status',
+    PORTAL_SERVICE_TOKEN: 'svc-tok',
+    PLATFORM_SERVICE: {
+      async fetch(req) {
+        const wsId = new URL(req.url).searchParams.get('workspaceId');
+        return new Response(JSON.stringify({ ok: true, status: 'normal', unlimitedSaasLimits: wsId === 'ws_docs_vip' }), {
+          status: 200,
+          headers: { 'content-type': 'application/json' },
+        });
+      },
+    },
+  };
+  assert.equal(await sharedDocsUsage.isUnlimitedSaasLimits(env, 'ws_docs_vip'), true);
+  assert.equal(await sharedDocsUsage.isUnlimitedSaasLimits(env, 'ws_docs_std'), false);
+});

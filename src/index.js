@@ -751,26 +751,30 @@ export async function handleRequest(request, env, ctx) {
     if (bytes.byteLength <= 0) {
       return json({ error: 'File tải lên đang rỗng.' }, 400);
     }
-    if (bytes.byteLength > MAX_FILE_BYTES) {
-      return json({ error: 'File vượt quá giới hạn dung lượng 20 MB.' }, 400);
+    const unlimited = await sharedDocsUsage.isUnlimitedSaasLimits(env, auth.session.workspaceId);
+    const maxFileBytes = unlimited ? 50 * 1024 * 1024 : MAX_FILE_BYTES;
+    if (bytes.byteLength > maxFileBytes) {
+      return json({ error: `File vượt quá giới hạn dung lượng ${unlimited ? 50 : 20} MB.` }, 400);
     }
 
-    const quota = await env.DB.prepare(
-      'SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM docs_files WHERE workspace_id = ?',
-    ).bind(auth.session.workspaceId).first();
-    const currentCount = Number(quota?.file_count || 0);
-    const currentBytes = Number(quota?.total_bytes || 0);
-    if (currentCount >= MAX_WORKSPACE_FILES) {
-      return json({
-        error: `Workspace đã đạt giới hạn ${MAX_WORKSPACE_FILES} file mẫu. Vui lòng xóa bớt file cũ hoặc cập nhật phiên bản trên file hiện có.`,
-        errorCode: 'DOCS_FILES_COUNT_QUOTA_EXCEEDED',
-      }, 429);
-    }
-    if (currentBytes + bytes.byteLength > MAX_WORKSPACE_STORAGE_BYTES) {
-      return json({
-        error: 'Workspace đã đạt giới hạn dung lượng 100 MB cho kho Biểu mẫu & File mẫu.',
-        errorCode: 'DOCS_FILES_STORAGE_QUOTA_EXCEEDED',
-      }, 429);
+    if (!unlimited) {
+      const quota = await env.DB.prepare(
+        'SELECT COUNT(*) AS file_count, COALESCE(SUM(size_bytes), 0) AS total_bytes FROM docs_files WHERE workspace_id = ?',
+      ).bind(auth.session.workspaceId).first();
+      const currentCount = Number(quota?.file_count || 0);
+      const currentBytes = Number(quota?.total_bytes || 0);
+      if (currentCount >= MAX_WORKSPACE_FILES) {
+        return json({
+          error: `Workspace đã đạt giới hạn ${MAX_WORKSPACE_FILES} file mẫu. Vui lòng xóa bớt file cũ hoặc cập nhật phiên bản trên file hiện có.`,
+          errorCode: 'DOCS_FILES_COUNT_QUOTA_EXCEEDED',
+        }, 429);
+      }
+      if (currentBytes + bytes.byteLength > MAX_WORKSPACE_STORAGE_BYTES) {
+        return json({
+          error: 'Workspace đã đạt giới hạn dung lượng 100 MB cho kho Biểu mẫu & File mẫu.',
+          errorCode: 'DOCS_FILES_STORAGE_QUOTA_EXCEEDED',
+        }, 429);
+      }
     }
 
     const id = crypto.randomUUID();
