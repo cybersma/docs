@@ -160,10 +160,280 @@ function slugifyHeading(text) {
     .replace(/^-+|-+$/g, '') || 'section';
 }
 
+function parseMermaidFlowchart(codeText) {
+  const rawLines = String(codeText || '').split(/\r?\n/).map(l => l.trim()).filter(l => l && !l.startsWith('%%'));
+  if (!rawLines.length) return null;
+  const header = rawLines[0].match(/^(?:flowchart|graph)\s+(LR|RL|TD|TB)\b/i);
+  if (!header) return null;
+  const dir = header[1].toUpperCase();
+  const horizontal = dir === 'LR' || dir === 'RL';
+  const nodes = new Map();
+  const edges = [];
+
+  const parseNodeToken = (token) => {
+    const t = String(token || '').trim();
+    let m = t.match(/^([A-Za-z0-9_-]+)\s*\{\s*"?([^"}]+)"?\s*\}$/);
+    if (m) return { id: m[1], label: m[2].trim(), shape: 'diamond' };
+    m = t.match(/^([A-Za-z0-9_-]+)\s*\(\s*"?([^")]+)"?\s*\)$/);
+    if (m) return { id: m[1], label: m[2].trim(), shape: 'round' };
+    m = t.match(/^([A-Za-z0-9_-]+)\s*\[\s*"?([^"\]]+)"?\s*\]$/);
+    if (m) return { id: m[1], label: m[2].trim(), shape: 'rect' };
+    m = t.match(/^([A-Za-z0-9_-]+)$/);
+    if (m) return { id: m[1], label: m[1], shape: 'rect' };
+    return null;
+  };
+  const upsertNode = (token) => {
+    const parsed = parseNodeToken(token);
+    if (!parsed) return null;
+    if (!nodes.has(parsed.id)) {
+      nodes.set(parsed.id, parsed);
+    } else if (parsed.label !== parsed.id) {
+      nodes.get(parsed.id).label = parsed.label;
+      nodes.get(parsed.id).shape = parsed.shape;
+    }
+    return parsed.id;
+  };
+
+  for (let i = 1; i < rawLines.length; i += 1) {
+    const line = rawLines[i];
+    const edgeMatch = line.match(/^(.+?)\s*(?:--\s*"?([^"-]+?)"?\s*-->|-->\s*\|([^|]+)\||-->)\s*(.+)$/);
+    if (edgeMatch) {
+      const fromId = upsertNode(edgeMatch[1]);
+      const toId = upsertNode(edgeMatch[4]);
+      const edgeLabel = (edgeMatch[2] || edgeMatch[3] || '').trim();
+      if (fromId && toId) edges.push({ from: fromId, to: toId, label: edgeLabel });
+    } else {
+      upsertNode(line);
+    }
+  }
+  if (!nodes.size || !edges.length) return null;
+  return { dir, horizontal, nodes: [...nodes.values()], edges };
+}
+
+function renderMermaidFlowchartSvg(codeText) {
+  const graph = parseMermaidFlowchart(codeText);
+  if (!graph) return null;
+  const ns = 'http://www.w3.org/2000/svg';
+  const mk = (tag, attrs = {}) => {
+    const node = document.createElementNS(ns, tag);
+    for (const [k, v] of Object.entries(attrs)) node.setAttribute(k, String(v));
+    return node;
+  };
+
+  const nodeMap = new Map(graph.nodes.map(n => [n.id, n]));
+  const indeg = new Map(graph.nodes.map(n => [n.id, 0]));
+  const adj = new Map(graph.nodes.map(n => [n.id, []]));
+  graph.edges.forEach(e => {
+    adj.get(e.from)?.push(e.to);
+    indeg.set(e.to, (indeg.get(e.to) || 0) + 1);
+  });
+
+  // Assign topological layers
+  const layer = new Map();
+  const queue = [];
+  graph.nodes.forEach(n => {
+    if ((indeg.get(n.id) || 0) === 0) { layer.set(n.id, 0); queue.push(n.id); }
+  });
+  if (!queue.length) { layer.set(graph.nodes[0].id, 0); queue.push(graph.nodes[0].id); }
+  while (queue.length) {
+    const u = queue.shift();
+    const nextL = (layer.get(u) || 0) + 1;
+    (adj.get(u) || []).forEach(v => {
+      if (!layer.has(v) || layer.get(v) < nextL) layer.set(v, nextL);
+      indeg.set(v, (indeg.get(v) || 1) - 1);
+      if (indeg.get(v) === 0) queue.push(v);
+    });
+  }
+  graph.nodes.forEach(n => { if (!layer.has(n.id)) layer.set(n.id, 0); });
+
+  const layers = [];
+  graph.nodes.forEach(n => {
+    const l = layer.get(n.id);
+    if (!layers[l]) layers[l] = [];
+    layers[l].push(n);
+  });
+
+  const wrapLabel = (label, maxChars = 22) => {
+    const words = String(label).split(/\s+/);
+    const out = [];
+    let cur = '';
+    words.forEach(w => {
+      if (!cur) cur = w;
+      else if (`${cur} ${w}`.length <= maxChars) cur = `${cur} ${w}`;
+      else { out.push(cur); cur = w; }
+    });
+    if (cur) out.push(cur);
+    return out.slice(0, 3);
+  };
+
+  const dims = new Map();
+  graph.nodes.forEach(n => {
+    const lines = wrapLabel(n.label, n.shape === 'diamond' ? 16 : 20);
+    const maxLen = Math.max(...lines.map(l => l.length), 6);
+    const w = Math.max(132, Math.min(220, maxLen * 7.6 + 32));
+    const h = Math.max(n.shape === 'diamond' ? 68 : 48, lines.length * 17 + (n.shape === 'diamond' ? 28 : 22));
+    dims.set(n.id, { w, h, lines });
+  });
+
+  const pad = 28;
+  const layerGap = graph.horizontal ? 54 : 52;
+  const crossGap = 24;
+  const pos = new Map();
+  let totalW = 0;
+  let totalH = 0;
+
+  if (graph.horizontal) {
+    let x = pad;
+    let maxColH = 0;
+    const colSizes = layers.map(col => {
+      const colW = Math.max(...col.map(n => dims.get(n.id).w));
+      const colH = col.reduce((s, n) => s + dims.get(n.id).h, 0) + Math.max(0, col.length - 1) * crossGap;
+      maxColH = Math.max(maxColH, colH);
+      return { colW, colH };
+    });
+    layers.forEach((col, ci) => {
+      const { colW, colH } = colSizes[ci];
+      let y = pad + (maxColH - colH) / 2;
+      col.forEach(n => {
+        const d = dims.get(n.id);
+        pos.set(n.id, { x: x + (colW - d.w) / 2, y, ...d });
+        y += d.h + crossGap;
+      });
+      x += colW + layerGap;
+    });
+    totalW = x - layerGap + pad;
+    totalH = maxColH + pad * 2;
+  } else {
+    let y = pad;
+    let maxRowW = 0;
+    const rowSizes = layers.map(row => {
+      const rowH = Math.max(...row.map(n => dims.get(n.id).h));
+      const rowW = row.reduce((s, n) => s + dims.get(n.id).w, 0) + Math.max(0, row.length - 1) * crossGap;
+      maxRowW = Math.max(maxRowW, rowW);
+      return { rowW, rowH };
+    });
+    layers.forEach((row, ri) => {
+      const { rowW, rowH } = rowSizes[ri];
+      let x = pad + (maxRowW - rowW) / 2;
+      row.forEach(n => {
+        const d = dims.get(n.id);
+        pos.set(n.id, { x, y: y + (rowH - d.h) / 2, ...d });
+        x += d.w + crossGap;
+      });
+      y += rowH + layerGap;
+    });
+    totalW = maxRowW + pad * 2;
+    totalH = y - layerGap + pad;
+  }
+
+  const svg = mk('svg', {
+    class: 'mermaid-svg',
+    viewBox: `0 0 ${Math.ceil(totalW)} ${Math.ceil(totalH)}`,
+    width: Math.ceil(totalW),
+    height: Math.ceil(totalH),
+    role: 'img',
+    'aria-label': 'Sơ đồ quy trình',
+  });
+  const defs = mk('defs');
+  const marker = mk('marker', {
+    id: `m-arrow-${Math.random().toString(36).slice(2, 7)}`,
+    viewBox: '0 0 10 10',
+    refX: '9',
+    refY: '5',
+    markerWidth: '6.5',
+    markerHeight: '6.5',
+    orient: 'auto-start-reverse',
+  });
+  marker.append(mk('path', { d: 'M 0 1 L 10 5 L 0 9 z', fill: '#f6821f' }));
+  defs.append(marker);
+  svg.append(defs);
+  const markerUrl = `url(#${marker.getAttribute('id')})`;
+
+  // Draw edges
+  graph.edges.forEach(e => {
+    const a = pos.get(e.from);
+    const b = pos.get(e.to);
+    if (!a || !b) return;
+    let dPath;
+    let lx;
+    let ly;
+    if (graph.horizontal) {
+      const x1 = a.x + a.w;
+      const y1 = a.y + a.h / 2;
+      const x2 = b.x - 2;
+      const y2 = b.y + b.h / 2;
+      const mx = (x1 + x2) / 2;
+      dPath = `M ${x1} ${y1} C ${mx} ${y1}, ${mx} ${y2}, ${x2} ${y2}`;
+      lx = mx; ly = (y1 + y2) / 2 - 7;
+    } else {
+      const x1 = a.x + a.w / 2;
+      const y1 = a.y + a.h;
+      const x2 = b.x + b.w / 2;
+      const y2 = b.y - 2;
+      const my = (y1 + y2) / 2;
+      dPath = `M ${x1} ${y1} C ${x1} ${my}, ${x2} ${my}, ${x2} ${y2}`;
+      lx = (x1 + x2) / 2; ly = my - 4;
+    }
+    svg.append(mk('path', { d: dPath, fill: 'none', stroke: '#f6821f', 'stroke-width': '2', 'marker-end': markerUrl }));
+    if (e.label) {
+      const lw = e.label.length * 6.8 + 14;
+      svg.append(mk('rect', { x: lx - lw / 2, y: ly - 10, width: lw, height: 18, rx: 9, fill: '#fff7ef', stroke: '#f3c08e', 'stroke-width': '1' }));
+      const txt = mk('text', { x: lx, y: ly + 2.5, 'text-anchor': 'middle', class: 'mermaid-edge-label' });
+      txt.textContent = e.label;
+      svg.append(txt);
+    }
+  });
+
+  // Draw nodes
+  graph.nodes.forEach(n => {
+    const p = pos.get(n.id);
+    if (!p) return;
+    const isDecision = n.shape === 'diamond';
+    if (isDecision) {
+      const cx = p.x + p.w / 2;
+      const cy = p.y + p.h / 2;
+      const pts = `${cx},${p.y} ${p.x + p.w},${cy} ${cx},${p.y + p.h} ${p.x},${cy}`;
+      svg.append(mk('polygon', { points: pts, class: 'mermaid-node is-decision' }));
+    } else {
+      svg.append(mk('rect', { x: p.x, y: p.y, width: p.w, height: p.h, rx: n.shape === 'round' ? p.h / 2 : 9, class: 'mermaid-node' }));
+    }
+    const cx = p.x + p.w / 2;
+    const startY = p.y + p.h / 2 - ((p.lines.length - 1) * 16.5) / 2 + 4.5;
+    p.lines.forEach((lineText, idx) => {
+      const txt = mk('text', { x: cx, y: startY + idx * 16.5, 'text-anchor': 'middle', class: 'mermaid-node-label' });
+      txt.textContent = lineText;
+      svg.append(txt);
+    });
+  });
+
+  return svg;
+}
+
 function makeCodeBlock(lang, codeText, { isMermaid = false } = {}) {
   const box = el('div', isMermaid ? 'mermaid-block' : 'code-block');
   const head = el('div', 'code-block-head');
-  head.append(el('span', '', isMermaid ? 'Mermaid Diagram' : (lang || 'Code')));
+  const actions = el('div', 'code-block-actions');
+  const svg = isMermaid ? renderMermaidFlowchartSvg(codeText) : null;
+  head.append(el('span', '', isMermaid ? (svg ? 'Sơ đồ quy trình' : 'Mermaid Diagram') : (lang || 'Code')));
+  const pre = el('pre');
+  pre.append(el('code', '', codeText));
+  if (svg) {
+    const canvas = el('div', 'mermaid-canvas');
+    canvas.append(svg);
+    pre.hidden = true;
+    const toggleBtn = el('button', 'code-copy-btn', 'Xem mã');
+    toggleBtn.type = 'button';
+    toggleBtn.addEventListener('click', () => {
+      const showCode = pre.hidden;
+      pre.hidden = !showCode;
+      canvas.hidden = showCode;
+      toggleBtn.textContent = showCode ? 'Xem sơ đồ' : 'Xem mã';
+    });
+    actions.append(toggleBtn);
+    box.append(head, canvas, pre);
+  } else {
+    box.append(head, pre);
+  }
   const copyBtn = el('button', 'code-copy-btn', 'Sao chép');
   copyBtn.type = 'button';
   copyBtn.addEventListener('click', async () => {
@@ -175,10 +445,8 @@ function makeCodeBlock(lang, codeText, { isMermaid = false } = {}) {
       toast('Không thể sao chép tự động.');
     }
   });
-  head.append(copyBtn);
-  const pre = el('pre');
-  pre.append(el('code', '', codeText));
-  box.append(head, pre);
+  actions.append(copyBtn);
+  head.append(actions);
   return box;
 }
 

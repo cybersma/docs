@@ -833,6 +833,13 @@ h2 { margin: 0 0 10px; font-size: 1.2rem; letter-spacing: -.015em; }
   color: var(--info);
 }
 .mermaid-block pre { color: #1e293b; }
+.code-block-actions { display: inline-flex; align-items: center; gap: 6px; }
+.mermaid-canvas { padding: 18px 16px; overflow-x: auto; background: #fffaf5; display: flex; justify-content: center; }
+.mermaid-svg { max-width: 100%; height: auto; display: block; }
+.mermaid-node { fill: #ffffff; stroke: #f3c08e; stroke-width: 1.6; }
+.mermaid-node.is-decision { fill: #fff7ef; stroke: #f6821f; }
+.mermaid-node-label { font-family: Inter, system-ui, sans-serif; font-size: 12.5px; font-weight: 600; fill: #1e293b; }
+.mermaid-edge-label { font-family: Inter, system-ui, sans-serif; font-size: 10.5px; font-weight: 700; fill: #b85b00; }
 
 .md-table-wrap { overflow-x: auto; margin: 14px 0; border: 1px solid var(--border); border-radius: 10px; }
 .md-table { width: 100%; border-collapse: collapse; font-size: .88rem; }
